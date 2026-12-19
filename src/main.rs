@@ -1,14 +1,17 @@
 #![forbid(unsafe_code)]
 
+mod diagnostics;
+
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 
 use amplify::{Display, Error, From};
 use clap::{Args, Parser};
 use qlex::{
-    Config, ConfigError, DecodeStreamError, Decoder, LexError, Lexer, MAX_TOKEN_LEN, TokenBuf,
+    Config, ConfigError, DecodeStreamError, Decoder, LexFailure, Lexer, MAX_TOKEN_LEN, TokenBuf,
 };
 
 /// Convert between UTF-8 source files and binary .qlex token streams.
@@ -24,6 +27,9 @@ enum Cli {
         /// Write tokens here (defaults to appending .qlex to the input name).
         #[arg(short, long, value_name = "FILE.qlex")]
         output: Option<PathBuf>,
+        /// Stop after reporting this many source errors (at least 1).
+        #[arg(long, default_value = "20", value_name = "N")]
+        max_errors: NonZeroU32,
     },
     /// Reconstruct source from a .qlex file using the configured whitespace rules.
     Decode {
@@ -62,7 +68,7 @@ enum CliError {
     Config(ConfigError),
     #[display(inner)]
     #[from]
-    Lex(LexError),
+    Lex(LexFailure),
     #[display(inner)]
     #[from(DecodeStreamError)]
     Decode(Box<DecodeStreamError>),
@@ -116,7 +122,7 @@ impl Files {
     }
 
     fn convert(
-        self,
+        &self,
         output: PathBuf,
         stream: impl FnOnce(BufReader<File>, BufWriter<File>, &mut TokenBuf) -> Result<u64, CliError>,
     ) -> Result<(), CliError> {
@@ -144,12 +150,20 @@ impl Files {
 
 fn run(cli: Cli) -> Result<(), CliError> {
     match cli {
-        Cli::Lex { files, output } => {
+        Cli::Lex {
+            files,
+            output,
+            max_errors,
+        } => {
             let output = output.unwrap_or_else(|| files.input.with_added_extension("qlex"));
             require_qlex(&output)?;
             let lexer = Lexer::new(files.load_config()?)?;
             files.convert(output, |input, output, buf| {
-                lexer.lex_std(input, output, buf).map_err(Into::into)
+                let tab_width = lexer.config().whitespace.tab.spaces;
+                let report = diagnostics::reporter(&files.input, tab_width);
+                lexer
+                    .lex_std(input, output, buf, max_errors, report)
+                    .map_err(Into::into)
             })
         }
         Cli::Decode { files, output } => {
@@ -165,6 +179,19 @@ fn run(cli: Cli) -> Result<(), CliError> {
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(CliError::Lex(LexFailure::Reported {
+            count,
+            limit_reached,
+        })) => {
+            let plural = if count == 1 { "" } else { "s" };
+            let reason = if limit_reached {
+                " (error limit reached)"
+            } else {
+                ""
+            };
+            eprintln!("qlex: aborting after {count} error{plural}{reason}");
+            ExitCode::FAILURE
+        }
         Err(err) => {
             eprintln!("qlex: {err}");
             ExitCode::FAILURE

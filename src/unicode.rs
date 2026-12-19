@@ -227,6 +227,17 @@ impl<R: Read> Utf8StreamReader<R> {
         self.bytes_read
     }
 
+    /// Called only after `next_char` rejects the current sequence. Retain any
+    /// valid bytes following the bad prefix, including an ASCII delimiter.
+    pub(crate) fn skip_invalid(&mut self) -> usize {
+        let bytes = &self.buf[self.pos..self.end];
+        let err = core::str::from_utf8(bytes).expect_err("invalid UTF-8 at cursor");
+        debug_assert_eq!(err.valid_up_to(), 0);
+        let len = err.error_len().unwrap_or(bytes.len());
+        self.pos += len;
+        len
+    }
+
     /// Reads the next chunk of raw bytes into `dst`, enforcing the `U32MAX` stream bound while
     /// permitting clean EOF at exact `U32MAX` bytes and retrying [`ErrorKind::Interrupted`].
     fn read_chunk_into(

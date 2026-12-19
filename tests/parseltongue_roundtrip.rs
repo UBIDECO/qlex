@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use std::num::NonZeroU32;
 use std::sync::Mutex;
 
 use amplify::io::Cursor;
@@ -21,7 +22,9 @@ fn fixed_buffer_roundtrip_checks_ascii_header_before_writing() {
     let mut restored = [0; 64];
     let lexer = Lexer::new(config).unwrap();
     let len = lexer
-        .lex(Cursor::new(source), Cursor::new(&mut binary[..]), &mut buf)
+        .lex(Cursor::new(source), Cursor::new(&mut binary[..]), &mut buf, NonZeroU32::MIN, |d| {
+            panic!("{d:?}")
+        })
         .unwrap() as usize;
     assert!(binary.starts_with(b"\x03c++\x01\0\x02\0\x03\0"));
 
@@ -229,6 +232,72 @@ mod cli {
             dir.run(&["lex", "-c", "lang.toml", "input.pt"], 1);
             assert!(!dir.0.join("input.pt.qlex").exists());
         }
+    }
+
+    #[test]
+    fn source_diagnostics_render_original_lines_columns_and_display_widths() {
+        let dir = Fixture::new();
+        dir.write("bad.pt", "valid\r\n\t漢e\u{301} 'a''x' 'bad\n{-- unclosed");
+        dir.write("bad.pt.qlex", "preserve");
+        let stderr = dir.run(&["lex", "-c", "lang.toml", "bad.pt"], 1);
+        assert_eq!(
+            stderr,
+            concat!(
+                "error: disallowed consecutive tokens with identical wire tag 0x50\n",
+                " --> bad.pt:2:9\n",
+                "  |\n",
+                "2 |     漢e\u{301} 'a''x' 'bad\n",
+                "  |            ^^^\n\n",
+                "error: newline is not allowed inside single-line string literal of type 0\n",
+                " --> bad.pt:2:17\n",
+                "  |\n",
+                "2 |     漢e\u{301} 'a''x' 'bad\n",
+                "  |                    ^\n\n",
+                "error: unterminated doc-multi-line comment\n",
+                " --> bad.pt:3:1\n",
+                "  |\n",
+                "3 | {-- unclosed\n",
+                "  | ^^^\n\n",
+                "qlex: aborting after 3 errors\n",
+            )
+        );
+        assert_eq!(dir.read("bad.pt.qlex"), b"preserve");
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn source_error_limit_is_positive_and_exclusive_to_lex() {
+        let dir = Fixture::new();
+        dir.write("bad.pt", "'bad\n".repeat(25));
+        for (args, expected) in
+            [(&[][..], 20), (&["--max-errors", "1"][..], 1), (&["--max-errors", "2"][..], 2)]
+        {
+            let mut cmd = vec!["lex", "-c", "lang.toml", "bad.pt"];
+            cmd.extend_from_slice(args);
+            let stderr = dir.run(&cmd, 1);
+            assert_eq!(stderr.matches("error: ").count(), expected);
+            assert!(stderr.contains(&format!(" --> bad.pt:{expected}:5")));
+            assert!(stderr.ends_with("(error limit reached)\n"));
+        }
+        dir.run(&["lex", "-c", "lang.toml", "bad.pt", "--max-errors", "0"], 2);
+        dir.run(&["decode", "-c", "lang.toml", "file.qlex", "-o", "out", "--max-errors", "2"], 2);
+        assert!(!dir.0.join("bad.pt.qlex").exists());
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn malformed_bytes_and_long_lines_have_bounded_excerpts() {
+        let dir = Fixture::new();
+        let mut src = vec![b'a'; 16384];
+        src.extend_from_slice(b"\n\xff\x1b 'a''b'");
+        dir.write("bad.pt", src);
+        let stderr = dir.run(&["lex", "-c", "lang.toml", "bad.pt"], 1);
+        assert!(stderr.contains(" --> bad.pt:1:256"));
+        assert!(stderr.contains(" --> bad.pt:2:1"));
+        assert!(stderr.contains(" --> bad.pt:2:7"));
+        assert!(stderr.contains("2 | �\\u{1b} 'a''b'"));
+        assert!(!stderr.contains('\x1b'));
+        assert!(stderr.len() < 1024);
     }
 
     #[test]

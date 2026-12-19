@@ -138,6 +138,54 @@ pub enum LexError {
     },
 }
 
+/// A position in the original source, before whitespace normalization.
+/// One-based coordinates can reach `u32::MAX + 1` at the end of a stream.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+pub struct SourcePosition {
+    /// Zero-based byte offset from the start of the stream.
+    pub offset: u64,
+    /// One-based line number. CRLF, lone CR and lone LF each start a new line.
+    pub line: u64,
+    /// One-based Unicode scalar column. A tab or malformed UTF-8 sequence counts once.
+    pub column: u64,
+}
+
+/// Half-open range in the original input.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+pub struct SourceSpan {
+    /// First position in the range.
+    pub start: SourcePosition,
+    /// Position immediately following the range.
+    pub end: SourcePosition,
+}
+
+/// A source error delivered to the callback passed to [`Lexer::lex`](crate::Lexer::lex).
+#[derive(Clone, Eq, PartialEq, Debug)]
+pub struct LexDiagnostic {
+    /// The failed lexical rule.
+    pub error: LexError,
+    /// Source text responsible for the error.
+    pub span: SourceSpan,
+}
+
+/// Unsuccessful lexing. Discard any output already written.
+#[derive(Clone, Eq, PartialEq, Debug, Display, Error, From)]
+pub enum LexFailure {
+    /// Source diagnostics were delivered through the callback.
+    #[display("lexing failed with {count} reported source error(s)")]
+    Reported {
+        /// Number of callbacks made for this stream.
+        count: u32,
+        /// Whether scanning stopped at the requested error limit.
+        limit_reached: bool,
+    },
+    /// A stream failure prevented further processing.
+    #[display(inner)]
+    #[from]
+    #[from(IoError)]
+    Fatal(LexError),
+}
+
 /// Errors occurring when decoding a `.qlex` binary stream back into source code (`Decoder`).
 // `no_alloc` support precludes boxing inline `LangName` (`HeaplessString<255>`) fields.
 #[allow(clippy::large_enum_variant)]
@@ -217,6 +265,7 @@ amplify::stringly::impl_into_stringly_standard!(AsciiNameError);
 amplify::stringly::impl_into_stringly_standard!(LimitError);
 amplify::stringly::impl_into_stringly_standard!(ConfigError);
 amplify::stringly::impl_into_stringly_standard!(LexError);
+amplify::stringly::impl_into_stringly_standard!(LexFailure);
 amplify::stringly::impl_into_stringly_standard!(DecodeStreamError);
 
 #[cfg(test)]

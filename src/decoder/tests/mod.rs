@@ -1,5 +1,7 @@
 mod stream_limits;
 
+use core::num::NonZeroU32;
+
 use amplify::confined;
 use amplify::io::traits::{Read, Write};
 use amplify::io::{ErrorKind, IoError, IoResult, NullIo};
@@ -193,7 +195,9 @@ fn parseltongue_roundtrip_all_tokens_chunked_interrupted_and_idempotent() {
     with_token_buf(|buf| {
         // 1. Empty source -> 19-byte header -> 0 reconstructed bytes.
         let mut qlex_empty = [0u8; 32];
-        let qlen_empty = lexer.lex(&b""[..], &mut qlex_empty[..], buf).unwrap() as usize;
+        let qlen_empty = lexer
+            .lex(&b""[..], &mut qlex_empty[..], buf, NonZeroU32::MIN, |d| panic!("{d:?}"))
+            .unwrap() as usize;
         let mut restored_empty = [0u8; 8];
         let dlen_empty = decoder
             .decode(&qlex_empty[..qlen_empty], &mut restored_empty[..], buf)
@@ -229,7 +233,9 @@ fn parseltongue_roundtrip_all_tokens_chunked_interrupted_and_idempotent() {
         );
 
         let mut qlex = [0u8; 1024];
-        let qlen = lexer.lex(src.as_bytes(), &mut qlex[..], buf).unwrap() as usize;
+        let qlen = lexer
+            .lex(src.as_bytes(), &mut qlex[..], buf, NonZeroU32::MIN, |d| panic!("{d:?}"))
+            .unwrap() as usize;
 
         let mut restored = [0u8; 1024];
         let dlen = decoder
@@ -252,7 +258,7 @@ fn parseltongue_roundtrip_all_tokens_chunked_interrupted_and_idempotent() {
         // `.qlex` output.
         let mut qlex_again = [0u8; 1024];
         let qlen_again = lexer
-            .lex(&restored[..dlen], &mut qlex_again[..], buf)
+            .lex(&restored[..dlen], &mut qlex_again[..], buf, NonZeroU32::MIN, |d| panic!("{d:?}"))
             .unwrap() as usize;
         assert_eq!(&qlex_again[..qlen_again], &qlex[..qlen]);
 
@@ -291,7 +297,9 @@ fn whitespace_tab_join_and_canonical_newline_modes() {
         let lex_join = Lexer::new(cfg_join.clone()).unwrap();
         let dec_join = Decoder::new(cfg_join.clone()).unwrap();
 
-        let qn = lex_join.lex(&b"  \t "[..], &mut qlex[..], buf).unwrap() as usize;
+        let qn = lex_join
+            .lex(&b"  \t "[..], &mut qlex[..], buf, NonZeroU32::MIN, |d| panic!("{d:?}"))
+            .unwrap() as usize;
         let dn = dec_join.decode(&qlex[..qn], &mut out[..], buf).unwrap() as usize;
         assert_eq!(&out[..dn], b"       ");
 
@@ -309,7 +317,9 @@ fn whitespace_tab_join_and_canonical_newline_modes() {
         let lex_nojoin = Lexer::new(cfg_nojoin.clone()).unwrap();
         let dec_nojoin = Decoder::new(cfg_nojoin).unwrap();
 
-        let qn2 = lex_nojoin.lex(&b"  \t\t "[..], &mut qlex[..], buf).unwrap() as usize;
+        let qn2 = lex_nojoin
+            .lex(&b"  \t\t "[..], &mut qlex[..], buf, NonZeroU32::MIN, |d| panic!("{d:?}"))
+            .unwrap() as usize;
         let dn2 = dec_nojoin.decode(&qlex[..qn2], &mut out[..], buf).unwrap() as usize;
         assert_eq!(&out[..dn2], b"  \t\t ");
 
@@ -1037,7 +1047,7 @@ fn rejects_unconfigured_subtypes_invalid_utf8_and_smuggled_delimiters() {
         let mut uni_qlex = [0u8; 256];
         let mut uni_restored = [0u8; 256];
         let uq = uni_lex
-            .lex(uni_src.as_bytes(), &mut uni_qlex[..], buf)
+            .lex(uni_src.as_bytes(), &mut uni_qlex[..], buf, NonZeroU32::MIN, |d| panic!("{d:?}"))
             .unwrap() as usize;
         let ud = uni_dec
             .decode(&uni_qlex[..uq], &mut uni_restored[..], buf)

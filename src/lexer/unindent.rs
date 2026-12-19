@@ -2,7 +2,6 @@
 
 use crate::MAX_TOKEN_LEN;
 use crate::config::WhitespaceConfig;
-use crate::error::LexError;
 
 /// Internal invalid-UTF-8 marker byte (`0xFE`) used by two-pass
 /// `newline-unindent` when a line's leading `'\t'` (with zero preceding bytes
@@ -52,23 +51,51 @@ fn next_line_start(bytes: &[u8], from: usize, ws: &WhitespaceConfig) -> Option<u
     None
 }
 
+/// Find the first byte to retain, plus spaces left by a partially removed tab.
+fn trim_indent(buf: &[u8], cur_line: usize, indent: usize, tab_w: usize) -> (usize, usize) {
+    let mut rem = indent;
+    let mut p = cur_line;
+    let mut extra_spaces = 0usize;
+    while rem > 0 && p < buf.len() {
+        match buf[p] {
+            b' ' => {
+                rem -= 1;
+                p += 1;
+            }
+            b'\t' => {
+                if tab_w <= rem {
+                    rem -= tab_w;
+                    p += 1;
+                } else {
+                    extra_spaces = tab_w - rem;
+                    rem = 0;
+                    p += 1;
+                }
+            }
+            _ => break,
+        }
+    }
+    (p, extra_spaces)
+}
+
 /// Strips the minimum common leading horizontal indentation (`' '` = 1 column,
 /// `'\t'` = `tab_spaces` columns) across non-blank lines following the first
-/// enabled newline in `buf[..raw_len]` without heap allocation.
+/// enabled newline in `buf[..raw_len]` without heap allocation. On overflow,
+/// leave the payload intact and return the original byte that crossed the
+/// limit.
 pub(super) fn unindent_in_place(
     buf: &mut [u8; MAX_TOKEN_LEN],
     raw_len: usize,
     max_bytes: usize,
-    tab_spaces: u8,
     ws: &WhitespaceConfig,
-    tag: u8,
-) -> Result<usize, LexError> {
+) -> Result<usize, usize> {
     let src = &buf[..raw_len];
     let Some(first_after_nl) = next_line_start(src, 0, ws) else {
         return Ok(raw_len);
     };
 
-    let tab_w = tab_spaces as usize;
+    let tab_w = usize::from(ws.tab.spaces);
+    let mut possible_growth = 0;
     let mut min_indent: Option<usize> = None;
     let mut line_start = first_after_nl;
 
@@ -83,6 +110,7 @@ pub(super) fn unindent_in_place(
                 }
                 b'\t' => {
                     cols += tab_w;
+                    possible_growth += tab_w.saturating_sub(1);
                     p += 1;
                 }
                 _ => break,
@@ -110,6 +138,26 @@ pub(super) fn unindent_in_place(
         return Ok(raw_len);
     }
 
+    // Only a partial tab can grow the payload. If it might overflow, find the
+    // offending source byte before the in-place passes overwrite its location.
+    if raw_len + possible_growth > max_bytes {
+        let mut line = first_after_nl;
+        let mut remaining = max_bytes - line;
+        while line < raw_len {
+            let (p, spaces) = trim_indent(src, line, indent, tab_w);
+            if spaces > remaining {
+                return Err(p - 1); // the partially removed tab
+            }
+            remaining -= spaces;
+            let end = next_line_start(src, p, ws).unwrap_or(raw_len);
+            if end - p > remaining {
+                return Err(p + remaining);
+            }
+            remaining -= end - p;
+            line = end;
+        }
+    }
+
     // Pass A: strip whole indentation bytes in-place (`write <= read`
     // everywhere). If a straddling `'\t'` requires more replacement `' '` bytes
     // than the indentation bytes consumed on that line, emit a 1- or 2-byte
@@ -120,28 +168,7 @@ pub(super) fn unindent_in_place(
     let mut cur_line = first_after_nl;
 
     loop {
-        let mut rem = indent;
-        let mut p = cur_line;
-        let mut extra_spaces = 0usize;
-        while rem > 0 && p < raw_len {
-            match buf[p] {
-                b' ' => {
-                    rem -= 1;
-                    p += 1;
-                }
-                b'\t' => {
-                    if tab_w <= rem {
-                        rem -= tab_w;
-                        p += 1;
-                    } else {
-                        extra_spaces = tab_w - rem;
-                        rem = 0;
-                        p += 1;
-                    }
-                }
-                _ => break,
-            }
-        }
+        let (p, extra_spaces) = trim_indent(&buf[..raw_len], cur_line, indent, tab_w);
         let consumed = p - cur_line;
         let line_end = next_line_start(&buf[..raw_len], p, ws).unwrap_or(raw_len);
 
@@ -183,13 +210,8 @@ pub(super) fn unindent_in_place(
     }
 
     let mid_len = write;
-    let final_len = mid_len
-        .checked_add(deferred_extra)
-        .filter(|&len| len <= max_bytes)
-        .ok_or(LexError::TokenOversize {
-            tag,
-            max: max_bytes,
-        })?;
+    let final_len = mid_len + deferred_extra;
+    debug_assert!(final_len <= max_bytes);
 
     if !needs_pass_b {
         return Ok(final_len);

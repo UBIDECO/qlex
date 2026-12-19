@@ -45,7 +45,10 @@ pub use config::{
     delim_from_str,
 };
 pub use decoder::Decoder;
-pub use error::{AsciiNameError, ConfigError, DecodeStreamError, LexError, LimitError};
+pub use error::{
+    AsciiNameError, ConfigError, DecodeStreamError, LexDiagnostic, LexError, LexFailure, LimitError,
+    SourcePosition, SourceSpan,
+};
 pub use header::{AsciiGraphic, AsciiName, LangName, QlexHeader, Version};
 pub use lexer::Lexer;
 pub use sentinel::{

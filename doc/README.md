@@ -42,13 +42,16 @@ ends before the newline. Compare the bytes from `od` with the
 ## CLI reference
 
 ```text
-qlex lex    --config <CONFIG.toml> <INPUT>      [--output <FILE.qlex>]
+qlex lex    --config <CONFIG.toml> <INPUT>      [--output <FILE.qlex>] [--max-errors <N>]
 qlex decode --config <CONFIG.toml> <INPUT.qlex> --output <FILE>
 ```
 
 - `-c` and `-o` are the short forms of `--config` and `--output`.
 - `lex` appends `.qlex` to the full input name when you omit `-o`. The binary
   path must end in the lowercase extension `.qlex` in either direction.
+- `lex` reports source errors until EOF or the error limit, which defaults to
+  **20**. Pass a positive integer to `--max-errors`. Use `--max-errors 1` to stop
+  on the first error. File and configuration failures stop immediately.
 - `decode` requires an explicit destination. The file header identifies the
   language and version. Supply the matching rules separately.
 - The CLI writes a temporary file beside the destination and renames it after
@@ -60,3 +63,26 @@ qlex decode --config <CONFIG.toml> <INPUT.qlex> --output <FILE>
 
 Use `cargo run --locked -- lex --help` or `cargo run --locked -- decode --help`
 to see the options for the checked-out version.
+
+## Read a source diagnostic
+
+With the ParselTongue rules, two adjacent single-quoted strings have the
+same token tag. For a file named `example.pt`, the lexer marks the second string.
+
+```text
+error: disallowed consecutive tokens with identical wire tag 0x50
+ --> example.pt:1:4
+  |
+1 | 'a''b'
+  |    ^^^
+
+qlex: aborting after 1 error
+```
+
+Line and column numbers start at one. CRLF counts as a single line break,
+as do a lone CR and a lone LF. These locations follow the original file
+even when the configured lexer normalizes whitespace differently. Columns
+count Unicode scalars. The excerpt expands tabs and aligns the underline
+using display widths. Long lines are clipped around the error. For inputs
+that cannot be reopened and read at the reported offset, the CLI prints
+the message and location alone.

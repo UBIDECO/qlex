@@ -54,8 +54,23 @@ another rule is inserted, so use the ID on the wire.
    [`unindent_in_place`](../src/lexer/unindent.rs) can shrink or expand a
    string when a removed indent ends inside a tab. The final length determines
    the value written in the prefix. The rule limit determines its width.
-4. `emit_token_tag` rejects a repeated tag and calls the [token encoder](../src/token.rs).
-   The lexer writes any length and payload through `StrictWriter<LargeWriter<_>>`.
+4. The lexer checks the tag against its predecessor. For valid input,
+   `emit_token` calls the [token encoder](../src/token.rs) and writes the
+   length and payload through `StrictWriter<LargeWriter<_>>`.
+
+The scanner tracks byte offsets and editor line and column numbers when
+it consumes characters. Malformed UTF-8 ends the lookahead window so valid
+characters before it are handled first. An oversized token stops filling
+the buffer but continues to its normal boundary, respecting escapes. A
+forbidden newline ends a single-line string and remains available to the
+whitespace scanner. Unterminated tokens point back to their opening marker.
+If the token already had a diagnostic, reaching EOF skips this secondary
+message so the callback never jumps back to an earlier position.
+
+`Scan::error` delivers each diagnostic and enforces the caller's limit.
+The [CLI renderer](../src/diagnostics.rs) uses a separate file handle to
+read a bounded excerpt around the offending span. The library needs no
+file access, list of diagnostics or source line buffer.
 
 ### Decode a stream
 

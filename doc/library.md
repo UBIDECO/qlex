@@ -18,7 +18,7 @@ only the pieces your application uses.
 | `serde` | Configuration serialization and deserialization, including without `std` or `alloc` |
 | `alloc` | Allocation support in dependencies, including Serde when enabled |
 | `std` | `alloc` and adapters for `std::io::Read` and `std::io::Write` |
-| `cli` | `std`, `serde`, TOML parsing and the `clap` binary |
+| `cli` | `std`, `serde`, TOML parsing, `clap` and Unicode display widths for diagnostics |
 
 Serde handles the language configuration. The lexer and decoder use
 [`strict_encoding` for the token stream](wire-format.md) in every feature profile.
@@ -39,6 +39,7 @@ Run this example with [parseltongue.toml](../parseltongue.toml) in the working
 directory. It keeps the small outputs in memory so you can inspect them.
 
 ```rust
+use std::num::NonZeroU32;
 use qlex::{Config, Decoder, Lexer, MAX_TOKEN_LEN, TokenBuf};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -52,7 +53,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let source = "x\t= 'λ'--ok\n\r";
     let mut wire = Vec::new();
-    let written = lexer.lex_std(source.as_bytes(), &mut wire, &mut buf)?;
+    let max_errors = NonZeroU32::new(20).unwrap();
+    let written = lexer.lex_std(source.as_bytes(), &mut wire, &mut buf, max_errors, |d| {
+        let start = d.span.start;
+        eprintln!("{}:{}: {}", start.line, start.column, d.error);
+    })?;
     assert_eq!(written, wire.len() as u64);
 
     let decoder = Decoder::new(lexer.into_config())?;
@@ -74,8 +79,9 @@ functions build a configuration and encode source using only qlex and `core`.
 The caller supplies both the output slice and scratch space.
 
 ```rust
+use core::num::NonZeroU32;
 use qlex::{
-    CommentsConfig, Config, ConfigError, LangName, LexError, Lexer,
+    CommentsConfig, Config, ConfigError, LangName, LexDiagnostic, LexFailure, Lexer,
     TokenBuf, Version, delim_from_str,
 };
 
@@ -97,8 +103,9 @@ pub fn encode(
     input: &[u8],
     output: &mut [u8],
     scratch: &mut TokenBuf,
-) -> Result<u64, LexError> {
-    lexer.lex(input, output, scratch)
+    report: impl FnMut(LexDiagnostic),
+) -> Result<u64, LexFailure> {
+    lexer.lex(input, output, scratch, NonZeroU32::MIN, report)
 }
 ```
 
@@ -118,7 +125,7 @@ shows both directions over `amplify::io::Cursor`.
 - `TokenBuf` is `[u8; 1 << 20]`. Reserve one per concurrent operation. Reuse it
   across sequential calls. On small stacks, pass storage owned by the application
   or allocate on the heap as above. A writer still needs separate storage.
-- Each call consumes one complete stream through EOF. On a persistent connection,
+- Successful calls consume one complete stream through EOF. On a persistent connection,
   supply a reader bounded to exactly one message. Calling `lex` once per network
   chunk would insert a header for every chunk and lose lookahead across chunks.
 - Each input and output is independently capped at `u32::MAX` bytes. A valid
@@ -131,8 +138,27 @@ shows both directions over `amplify::io::Cursor`.
 | --- | --- |
 | `AsciiNameError`, `LimitError` | Validate the name charset and byte limits when constructing rules. |
 | `ConfigError` | Check duplicate string IDs, marker collisions, tab widths and newline settings. |
-| `LexError` | Check UTF-8, unterminated literals or comments, run lengths and repeated tags. |
+| `LexDiagnostic` | Inspect the `LexError` and the offending `SourceSpan`. |
+| `LexFailure` | Inspect the diagnostic count, error limit status or fatal stream error. |
 | `DecodeStreamError` | Check the header, configured subtypes, length prefixes, UTF-8 and payload restrictions. |
+
+Both `lex` and `lex_std` take two arguments after the scratch buffer, a
+`NonZeroU32` error limit and an `FnMut(LexDiagnostic)` callback. Each source
+error is delivered as soon as it is detected. A limit of `NonZeroU32::MIN`
+stops at the first diagnostic. This replaces the previous three-argument API.
+
+Each diagnostic contains an owned `error` and a half-open `span`. The
+`start` and `end` positions record a zero-based byte `offset` and one-based
+`line` and `column`. Columns count Unicode scalars, with one column per tab
+or malformed UTF-8 sequence. CRLF counts once and lone CR and LF each count
+once, independently of the language rules. Positions refer to the original
+input and exclude read-ahead.
+
+After a diagnostic, the lexer stops writing and continues checking the
+remaining source. `LexFailure::Reported { count, limit_reached }` gives the
+number of callbacks and whether the limit stopped scanning. A read, write
+or flush failure returns `LexFailure::Fatal` immediately. The reader may
+already have buffered bytes beyond the last diagnostic.
 
 Match on [the error variants](../src/error.rs) for programmatic handling.
 `DecodeStreamError::Decode` wraps strict decoding failures. Both engines can

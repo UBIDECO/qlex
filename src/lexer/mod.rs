@@ -8,22 +8,23 @@ mod unindent;
 #[cfg(test)]
 mod tests;
 
+use core::num::NonZeroU32;
+
 use amplify::confined::{U8MAX, U16MAX};
 #[cfg(feature = "std")]
 use amplify::io::StdIo;
 use amplify::io::traits::{Read, Write};
 use amplify::io::{ConfinedWriter, LargeWriter};
-use amplify::num::u4;
 use strict_encoding::{StrictEncode, StrictWriter, WriteRaw};
 
 use self::scanner::LookaheadScanner;
 use self::unindent::unindent_in_place;
-use crate::MAX_TOKEN_LEN;
 use crate::config::{Config, Limit, StringConfig};
-use crate::error::{ConfigError, LexError};
-use crate::sentinel::{CharPattern, Sentinel, SentinelKind, SentinelTable};
+use crate::error::{ConfigError, LexDiagnostic, LexError, LexFailure, SourceSpan};
+use crate::sentinel::{SentinelKind, SentinelTable};
 use crate::token::{Comment, Token, Whitespace};
 use crate::unicode::is_punct_char;
+use crate::{MAX_TOKEN_LEN, TokenBuf};
 
 /// Deterministic, confined, single-pass streaming lexer owning its [`Config`]
 /// by value.
@@ -56,414 +57,116 @@ impl Lexer {
     #[inline]
     pub fn into_config(self) -> Config { self.config }
 
-    /// Streams UTF-8 source code from `input` and writes a strict-encoded
-    /// `.qlex` binary stream (starting with [`QlexHeader`](crate::QlexHeader)) to `output` using the caller-provided
-    /// reusable 1 MiB `buf`.
+    /// Lexes one UTF-8 stream using the caller's reusable token buffer.
     ///
-    /// Flushes `output` on completion and returns the total number of `.qlex`
-    /// bytes written.
+    /// Calls `report` once per source error, stopping at `max_errors` or EOF.
+    /// Use [`NonZeroU32::MIN`] to stop at the first diagnostic. Input and
+    /// output failures immediately return [`LexFailure::Fatal`] without a
+    /// callback.
+    ///
+    /// On success, flushes the output and returns its size in bytes. After the
+    /// first diagnostic, validation continues without emitting more tokens.
+    /// Discard any output on failure, including the header.
     pub fn lex<R: Read, W: Write>(
         &self,
         input: R,
         output: W,
-        buf: &mut [u8; MAX_TOKEN_LEN],
-    ) -> Result<u64, LexError> {
-        let mut scanner = LookaheadScanner::new(input, self.sentinels.lookahead_chars());
-        let mut writer: StrictWriter<LargeWriter<W>> = StrictWriter::with(LargeWriter::new(output));
-
-        // 1. Emit the strict-encoded .qlex header (LangName + Version) at
-        //    offset 0.
+        buf: &mut TokenBuf,
+        max_errors: NonZeroU32,
+        report: impl FnMut(LexDiagnostic),
+    ) -> Result<u64, LexFailure> {
+        let mut scan = Scan {
+            lexer: self,
+            scanner: LookaheadScanner::new(input, self.sentinels.lookahead_chars()),
+            report,
+            max_errors,
+            count: 0,
+        };
+        let mut writer = StrictWriter::with(LargeWriter::new(output));
         self.config.header().strict_encode(&mut writer)?;
+        let mut last_tag = None;
 
-        let mut last_tag: Option<u8> = None;
-
-        // 2. Classify and emit tokens until clean EOF.
         loop {
-            let window = scanner.fill()?;
-            if window.is_empty() {
-                break;
-            }
-
-            if let Some(sentinel) = self.sentinels.match_sentinel(window).copied() {
-                match sentinel.kind() {
-                    SentinelKind::Space | SentinelKind::Tab => {
-                        self.scan_horizontal_whitespace(&mut scanner, &mut writer, &mut last_tag)?;
-                    }
-                    SentinelKind::Newline => {
-                        self.scan_newlines(&mut scanner, &mut writer, &mut last_tag)?;
-                    }
-                    SentinelKind::Comment(kind) => {
-                        scanner.consume(sentinel.char_len());
-                        self.scan_comment(kind, &mut scanner, &mut writer, &mut last_tag, buf)?;
-                    }
-                    SentinelKind::String { ty, rule_index } => {
-                        scanner.consume(sentinel.char_len());
-                        let rule = &self
-                            .config
-                            .strings
-                            .get_index(rule_index.to_u8() as usize)
-                            .unwrap_or_else(|| unreachable!())
-                            .1;
-                        self.scan_string(ty, rule, &mut scanner, &mut writer, &mut last_tag, buf)?;
-                    }
+            let start = scan.scanner.position();
+            let before = scan.count;
+            let Some((token, len)) = scan.scan_token(buf)? else {
+                if scan.recover_utf8()? {
+                    last_tag = None;
+                    continue;
                 }
-            } else if is_punct_char(window[0]) {
-                self.scan_punct(&mut scanner, &mut writer, &mut last_tag, buf)?;
-            } else {
-                self.scan_ident(&mut scanner, &mut writer, &mut last_tag, buf)?;
+                break;
+            };
+
+            if scan.count != before {
+                // A discarded token separates its neighbors.
+                last_tag = None;
+                continue;
+            }
+            let tag = token.tag_byte();
+            if last_tag.replace(tag) == Some(tag) {
+                let span = SourceSpan {
+                    start,
+                    end: scan.scanner.position(),
+                };
+                scan.error(LexError::ConsecutiveSameToken { tag }, span)?;
+            }
+            if scan.count == 0 {
+                self.emit_token(&mut writer, token, &buf[..len])?;
             }
         }
 
-        let mut large_writer = writer.unbox();
-        large_writer.flush()?;
-        Ok(large_writer.count_u32() as u64)
+        if scan.count != 0 {
+            return Err(LexFailure::Reported {
+                count: scan.count,
+                limit_reached: false,
+            });
+        }
+        let mut writer = writer.unbox();
+        writer.flush()?;
+        Ok(u64::from(writer.count_u32()))
     }
 
-    /// Convenience adapter around [`Self::lex`] accepting arbitrary
-    /// [`std::io::Read`] and [`std::io::Write`] streams via [`StdIo`].
+    /// Standard I/O adapter with the same diagnostic and output guarantees as
+    /// [`Self::lex`].
     #[cfg(feature = "std")]
     #[inline]
     pub fn lex_std<R: std::io::Read, W: std::io::Write>(
         &self,
         input: R,
         output: W,
-        buf: &mut [u8; MAX_TOKEN_LEN],
-    ) -> Result<u64, LexError> {
-        self.lex(StdIo::new(input), StdIo::new(output), buf)
+        buf: &mut TokenBuf,
+        max_errors: NonZeroU32,
+        report: impl FnMut(LexDiagnostic),
+    ) -> Result<u64, LexFailure> {
+        self.lex(StdIo::new(input), StdIo::new(output), buf, max_errors, report)
     }
 
-    fn scan_horizontal_whitespace<R: Read, W: WriteRaw>(
+    fn emit_token(
         &self,
-        scanner: &mut LookaheadScanner<R>,
-        writer: &mut W,
-        last_tag: &mut Option<u8>,
+        writer: &mut impl WriteRaw,
+        token: Token,
+        payload: &[u8],
     ) -> Result<(), LexError> {
-        let tab_cfg = self.config.whitespace.tab;
-        if tab_cfg.join {
-            let tag = Token::Whitespace(Whitespace::Spaces(1)).tag_byte();
-            let tab_spaces = tab_cfg.spaces as usize;
-            let mut total_spaces = 0usize;
-            loop {
-                let window = scanner.fill()?;
-                let Some(s) = self.sentinels.match_sentinel(window) else {
-                    break;
-                };
-                match s.kind() {
-                    SentinelKind::Space => {
-                        let step = s.char_len();
-                        scanner.consume(step);
-                        total_spaces += 1;
-                    }
-                    SentinelKind::Tab => {
-                        let step = s.char_len();
-                        scanner.consume(step);
-                        total_spaces += tab_spaces;
-                    }
-                    _ => break,
-                }
-                if total_spaces > U8MAX {
-                    return Err(LexError::TokenOversize { tag, max: U8MAX });
-                }
+        token.strict_encode(&mut *writer)?;
+        let limit = match token {
+            Token::Whitespace(_) => return Ok(()),
+            Token::Ident | Token::Punct => Limit::BITS_8,
+            Token::Comment(_) => Limit::MAX,
+            Token::String { ty } => {
+                self.sentinels
+                    .rule_for_id(&self.config, ty)
+                    .unwrap()
+                    .1
+                    .limit
             }
-            emit_token_tag(
-                writer,
-                last_tag,
-                Token::Whitespace(Whitespace::Spaces(total_spaces as u8)),
-            )
-        } else {
-            let first = self
-                .sentinels
-                .match_sentinel(scanner.fill()?)
-                .map(Sentinel::kind)
-                .unwrap_or_else(|| unreachable!());
-            match first {
-                SentinelKind::Space => {
-                    let tag = Token::Whitespace(Whitespace::Spaces(1)).tag_byte();
-                    let mut count = 0usize;
-                    loop {
-                        let window = scanner.fill()?;
-                        match self.sentinels.match_sentinel(window) {
-                            Some(s) if s.kind() == SentinelKind::Space => {
-                                let step = s.char_len();
-                                scanner.consume(step);
-                                count += 1;
-                                if count > U8MAX {
-                                    return Err(LexError::TokenOversize { tag, max: U8MAX });
-                                }
-                            }
-                            _ => break,
-                        }
-                    }
-                    emit_token_tag(
-                        writer,
-                        last_tag,
-                        Token::Whitespace(Whitespace::Spaces(count as u8)),
-                    )
-                }
-                SentinelKind::Tab => {
-                    let tag = Token::Whitespace(Whitespace::Tabs(1)).tag_byte();
-                    let mut count = 0usize;
-                    loop {
-                        let window = scanner.fill()?;
-                        match self.sentinels.match_sentinel(window) {
-                            Some(s) if s.kind() == SentinelKind::Tab => {
-                                let step = s.char_len();
-                                scanner.consume(step);
-                                count += 1;
-                                if count > U8MAX {
-                                    return Err(LexError::TokenOversize { tag, max: U8MAX });
-                                }
-                            }
-                            _ => break,
-                        }
-                    }
-                    emit_token_tag(
-                        writer,
-                        last_tag,
-                        Token::Whitespace(Whitespace::Tabs(count as u8)),
-                    )
-                }
-                _ => unreachable!(),
-            }
+        };
+        match limit.len_prefix_bytes() {
+            1 => writer.write_raw_len::<U8MAX>(payload.len())?,
+            2 => writer.write_raw_len::<U16MAX>(payload.len())?,
+            3 => writer.write_raw_len::<MAX_TOKEN_LEN>(payload.len())?,
+            _ => unreachable!(),
         }
-    }
-
-    fn scan_newlines<R: Read, W: WriteRaw>(
-        &self,
-        scanner: &mut LookaheadScanner<R>,
-        writer: &mut W,
-        last_tag: &mut Option<u8>,
-    ) -> Result<(), LexError> {
-        let tag = Token::Whitespace(Whitespace::Newline(1)).tag_byte();
-        let mut count = 0usize;
-        loop {
-            let window = scanner.fill()?;
-            match self.sentinels.match_sentinel(window) {
-                Some(s) if s.kind() == SentinelKind::Newline => {
-                    let step = s.char_len();
-                    scanner.consume(step);
-                    count += 1;
-                    if count > U8MAX {
-                        return Err(LexError::TokenOversize { tag, max: U8MAX });
-                    }
-                }
-                _ => break,
-            }
-        }
-        emit_token_tag(writer, last_tag, Token::Whitespace(Whitespace::Newline(count as u8)))
-    }
-
-    fn scan_punct<R: Read, W: WriteRaw>(
-        &self,
-        scanner: &mut LookaheadScanner<R>,
-        writer: &mut W,
-        last_tag: &mut Option<u8>,
-        buf: &mut [u8; MAX_TOKEN_LEN],
-    ) -> Result<(), LexError> {
-        let tag = Token::TAG_PUNCT;
-        let mut char_count = 0usize;
-        let byte_len = {
-            let mut stage: ConfinedWriter<&mut [u8], 0, MAX_TOKEN_LEN> =
-                ConfinedWriter::new(&mut buf[..Token::MAX_PUNCT_BYTES]);
-            loop {
-                let window = scanner.fill()?;
-                if window.is_empty() ||
-                    self.sentinels.match_sentinel(window).is_some() ||
-                    !is_punct_char(window[0])
-                {
-                    break;
-                }
-                if char_count == Token::MAX_PUNCT_CHARS {
-                    return Err(LexError::TokenOversize {
-                        tag,
-                        max: Token::MAX_PUNCT_CHARS,
-                    });
-                }
-                let ch = window[0];
-                scanner.consume(1);
-                char_count += 1;
-                stage_char(&mut stage, ch, tag, Token::MAX_PUNCT_CHARS)?;
-            }
-            stage.count()
-        };
-
-        emit_token_tag(writer, last_tag, Token::Punct)?;
-        writer.write_raw_len::<{ Token::MAX_PUNCT_BYTES }>(byte_len)?;
-        writer.write_raw::<{ Token::MAX_PUNCT_BYTES }>(&buf[..byte_len])?;
-        Ok(())
-    }
-
-    fn scan_ident<R: Read, W: WriteRaw>(
-        &self,
-        scanner: &mut LookaheadScanner<R>,
-        writer: &mut W,
-        last_tag: &mut Option<u8>,
-        buf: &mut [u8; MAX_TOKEN_LEN],
-    ) -> Result<(), LexError> {
-        let tag = Token::TAG_IDENT;
-        let byte_len = {
-            let mut stage: ConfinedWriter<&mut [u8], 0, MAX_TOKEN_LEN> =
-                ConfinedWriter::new(&mut buf[..U8MAX]);
-            loop {
-                let window = scanner.fill()?;
-                if window.is_empty() ||
-                    self.sentinels.match_sentinel(window).is_some() ||
-                    is_punct_char(window[0])
-                {
-                    break;
-                }
-                let ch = window[0];
-                scanner.consume(1);
-                stage_char(&mut stage, ch, tag, U8MAX)?;
-            }
-            stage.count()
-        };
-
-        emit_token_tag(writer, last_tag, Token::Ident)?;
-        writer.write_raw_len::<U8MAX>(byte_len)?;
-        writer.write_raw::<U8MAX>(&buf[..byte_len])?;
-        Ok(())
-    }
-
-    fn scan_comment<R: Read, W: WriteRaw>(
-        &self,
-        kind: Comment,
-        scanner: &mut LookaheadScanner<R>,
-        writer: &mut W,
-        last_tag: &mut Option<u8>,
-        buf: &mut [u8; MAX_TOKEN_LEN],
-    ) -> Result<(), LexError> {
-        let token = Token::Comment(kind);
-        let tag = token.tag_byte();
-        let byte_len = {
-            let mut stage: ConfinedWriter<&mut [u8], 0, MAX_TOKEN_LEN> =
-                ConfinedWriter::new(&mut buf[..]);
-            match kind {
-                Comment::SingleLine | Comment::DocSingleLine => loop {
-                    let window = scanner.fill()?;
-                    if window.is_empty() || self.sentinels.match_newline(window).is_some() {
-                        break;
-                    }
-                    let ch = window[0];
-                    scanner.consume(1);
-                    stage_char(&mut stage, ch, tag, MAX_TOKEN_LEN)?;
-                },
-                Comment::MultiLine | Comment::DocMultiLine => {
-                    let end_pat = self
-                        .sentinels
-                        .comment_end(kind)
-                        .unwrap_or_else(|| unreachable!());
-                    loop {
-                        let window = scanner.fill()?;
-                        if window.is_empty() {
-                            return Err(LexError::UnterminatedComment { kind });
-                        }
-                        if end_pat.matches_prefix(window) {
-                            scanner.consume(end_pat.char_len());
-                            break;
-                        }
-                        let ch = window[0];
-                        scanner.consume(1);
-                        stage_char(&mut stage, ch, tag, MAX_TOKEN_LEN)?;
-                    }
-                }
-            }
-            stage.count()
-        };
-
-        emit_token_tag(writer, last_tag, token)?;
-        writer.write_raw_len::<MAX_TOKEN_LEN>(byte_len)?;
-        writer.write_raw::<MAX_TOKEN_LEN>(&buf[..byte_len])?;
-        Ok(())
-    }
-
-    fn scan_string<R: Read, W: WriteRaw>(
-        &self,
-        ty: u4,
-        rule: &StringConfig,
-        scanner: &mut LookaheadScanner<R>,
-        writer: &mut W,
-        last_tag: &mut Option<u8>,
-        buf: &mut [u8; MAX_TOKEN_LEN],
-    ) -> Result<(), LexError> {
-        let token = Token::String { ty };
-        let tag = token.tag_byte();
-        let max_bytes = rule.limit.as_usize();
-        let delim_pat = self
-            .sentinels
-            .string_delim(ty)
-            .unwrap_or_else(|| unreachable!());
-        let esc_pat = self.sentinels.string_escape(ty);
-
-        let raw_len = {
-            let mut stage: ConfinedWriter<&mut [u8], 0, MAX_TOKEN_LEN> =
-                ConfinedWriter::new(&mut buf[..max_bytes]);
-            loop {
-                let window = scanner.fill()?;
-                if window.is_empty() {
-                    return Err(LexError::UnterminatedString { ty });
-                }
-
-                // Resolve prefix precedence between closing delimiter and
-                // escape prefix if one is longer than the other; when equal
-                // length, `SentinelTable::compile` guarantees `esc_pat !=
-                // delim_pat`.
-                if let Some(esc) = esc_pat &&
-                    esc.matches_prefix(window) &&
-                    (esc.char_len() >= delim_pat.char_len() || !delim_pat.matches_prefix(window))
-                {
-                    stage_pattern(&mut stage, esc, tag, max_bytes)?;
-                    scanner.consume(esc.char_len());
-
-                    let after = scanner.fill()?;
-                    if after.is_empty() {
-                        return Err(LexError::UnterminatedString { ty });
-                    }
-                    if !rule.multiline && self.sentinels.match_newline(after).is_some() {
-                        return Err(LexError::NewlineInSingleLineString { ty });
-                    }
-                    let escaped = after[0];
-                    scanner.consume(1);
-                    stage_char(&mut stage, escaped, tag, max_bytes)?;
-                    continue;
-                }
-
-                if delim_pat.matches_prefix(window) {
-                    scanner.consume(delim_pat.char_len());
-                    break;
-                }
-
-                if let Some(nl) = self.sentinels.match_newline(window).copied() {
-                    if !rule.multiline {
-                        return Err(LexError::NewlineInSingleLineString { ty });
-                    }
-                    stage_pattern(&mut stage, &nl, tag, max_bytes)?;
-                    scanner.consume(nl.char_len());
-                    continue;
-                }
-
-                let ch = window[0];
-                scanner.consume(1);
-                stage_char(&mut stage, ch, tag, max_bytes)?;
-            }
-            stage.count()
-        };
-
-        let final_len = if rule.newline_unindent {
-            unindent_in_place(
-                buf,
-                raw_len,
-                max_bytes,
-                self.config.whitespace.tab.spaces,
-                &self.config.whitespace,
-                tag,
-            )?
-        } else {
-            raw_len
-        };
-
-        emit_token_tag(writer, last_tag, token)?;
-        emit_string_payload(writer, rule.limit, &buf[..final_len])?;
+        writer.write_raw::<MAX_TOKEN_LEN>(payload)?;
         Ok(())
     }
 }
@@ -475,77 +178,303 @@ impl TryFrom<Config> for Lexer {
     fn try_from(config: Config) -> Result<Self, Self::Error> { Self::new(config) }
 }
 
-/// Verifies the no-consecutive-same-tag invariant and writes `token` (`1` byte,
-/// or `2` bytes for `Token::Whitespace`) into `writer`.
-#[inline]
-fn emit_token_tag<W: WriteRaw>(
-    writer: &mut W,
-    last_tag: &mut Option<u8>,
-    token: Token,
-) -> Result<(), LexError> {
-    let tag = token.tag_byte();
-    if *last_tag == Some(tag) {
-        return Err(LexError::ConsecutiveSameToken { tag });
-    }
-    *last_tag = Some(tag);
-    token.strict_encode(writer)?;
-    Ok(())
+/// State for one invocation. Recovery happens inside the current token so
+/// its usual delimiter, escape and longest-match rules still apply.
+struct Scan<'a, R, F> {
+    lexer: &'a Lexer,
+    scanner: LookaheadScanner<R>,
+    report: F,
+    max_errors: NonZeroU32,
+    count: u32,
 }
 
-/// Writes the canonical `u8`, `u16` LE, or `u24` LE length prefix selected by
-/// `limit` followed by `payload` bytes.
-#[inline]
-fn emit_string_payload<W: WriteRaw>(
-    writer: &mut W,
-    limit: Limit,
-    payload: &[u8],
-) -> Result<(), LexError> {
-    let len = payload.len();
-    match limit.len_prefix_bytes() {
-        1 => {
-            writer.write_raw_len::<U8MAX>(len)?;
-            writer.write_raw::<U8MAX>(payload)?;
+impl<R: Read, F: FnMut(LexDiagnostic)> Scan<'_, R, F> {
+    fn error(&mut self, error: LexError, span: SourceSpan) -> Result<(), LexFailure> {
+        self.count += 1;
+        (self.report)(LexDiagnostic { error, span });
+        if self.count == self.max_errors.get() {
+            return Err(LexFailure::Reported {
+                count: self.count,
+                limit_reached: true,
+            });
         }
-        2 => {
-            writer.write_raw_len::<U16MAX>(len)?;
-            writer.write_raw::<U16MAX>(payload)?;
-        }
-        3 => {
-            writer.write_raw_len::<MAX_TOKEN_LEN>(len)?;
-            writer.write_raw::<MAX_TOKEN_LEN>(payload)?;
-        }
-        _ => unreachable!(),
+        Ok(())
     }
-    Ok(())
+
+    /// An empty lookahead can mean either invalid UTF-8 or EOF.
+    fn recover_utf8(&mut self) -> Result<bool, LexFailure> {
+        let Some(span) = self.scanner.take_invalid() else {
+            return Ok(false);
+        };
+        self.error(LexError::InvalidUtf8, span)?;
+        Ok(true)
+    }
+
+    fn scan_token(&mut self, buf: &mut TokenBuf) -> Result<Option<(Token, usize)>, LexFailure> {
+        let window = self.scanner.fill()?;
+        let Some(&first) = window.first() else {
+            return Ok(None);
+        };
+        let Some(sentinel) = self.lexer.sentinels.match_sentinel(window) else {
+            let token = if is_punct_char(first) {
+                Token::Punct
+            } else {
+                Token::Ident
+            };
+            return Ok(Some((token, self.scan_run(token, buf)?)));
+        };
+        let scanned = match sentinel.kind() {
+            kind @ (SentinelKind::Space | SentinelKind::Tab | SentinelKind::Newline) => {
+                (self.scan_whitespace(kind)?, 0)
+            }
+            SentinelKind::Comment(kind) => {
+                let opening = self.scanner.consume(sentinel.char_len());
+                (Token::Comment(kind), self.scan_comment(kind, opening, buf)?)
+            }
+            SentinelKind::String { ty, rule_index } => {
+                let opening = self.scanner.consume(sentinel.char_len());
+                let rule = &self
+                    .lexer
+                    .config
+                    .strings
+                    .get_index(rule_index.to_u8() as usize)
+                    .unwrap()
+                    .1;
+                (Token::String { ty }, self.scan_string(rule, opening, buf)?)
+            }
+        };
+        Ok(Some(scanned))
+    }
+
+    fn scan_whitespace(&mut self, first: SentinelKind) -> Result<Token, LexFailure> {
+        let tab = self.lexer.config.whitespace.tab;
+        let normalize = |kind| match kind {
+            SentinelKind::Tab if tab.join => SentinelKind::Space,
+            other => other,
+        };
+        let first = normalize(first);
+        let make_token = |count| {
+            Token::Whitespace(match first {
+                SentinelKind::Space => Whitespace::Spaces(count),
+                SentinelKind::Tab => Whitespace::Tabs(count),
+                SentinelKind::Newline => Whitespace::Newline(count),
+                _ => unreachable!(),
+            })
+        };
+        let mut count = 0usize;
+        while let Some(s) = self.lexer.sentinels.match_sentinel(self.scanner.fill()?) {
+            if normalize(s.kind()) != first {
+                break;
+            }
+            let span = self.scanner.consume(s.char_len());
+            if count <= U8MAX {
+                count += if s.kind() == SentinelKind::Tab && tab.join {
+                    usize::from(tab.spaces)
+                } else {
+                    1
+                };
+                if count > U8MAX {
+                    self.error(
+                        LexError::TokenOversize {
+                            tag: make_token(1).tag_byte(),
+                            max: U8MAX,
+                        },
+                        span,
+                    )?;
+                }
+            }
+        }
+        Ok(make_token(count.min(U8MAX) as u8))
+    }
+
+    fn scan_run(&mut self, token: Token, buf: &mut TokenBuf) -> Result<usize, LexFailure> {
+        let punct = token == Token::Punct;
+        let limit = if punct { Token::MAX_PUNCT_BYTES } else { U8MAX };
+        let mut payload = Payload::new(token, &mut buf[..limit]);
+        loop {
+            let window = self.scanner.fill()?;
+            let Some(&ch) = window.first() else { break };
+            if self.lexer.sentinels.match_sentinel(window).is_some() || is_punct_char(ch) != punct {
+                break;
+            }
+            self.stage(&mut payload, ch)?;
+        }
+        Ok(payload.writer.count())
+    }
+
+    fn scan_comment(
+        &mut self,
+        kind: Comment,
+        opening: SourceSpan,
+        buf: &mut TokenBuf,
+    ) -> Result<usize, LexFailure> {
+        let before = self.count;
+        let table = &self.lexer.sentinels;
+        let end = table.comment_end(kind);
+        let mut payload = Payload::new(Token::Comment(kind), buf);
+        loop {
+            let window = self.scanner.fill()?;
+            let Some(&ch) = window.first() else {
+                if self.recover_utf8()? {
+                    continue;
+                }
+                // An earlier error in the same token has already marked it
+                // invalid. Avoid a follow-up pointing back to its opener.
+                if end.is_some() && self.count == before {
+                    self.error(LexError::UnterminatedComment { kind }, opening)?;
+                }
+                break;
+            };
+            if let Some(end) = end {
+                if end.matches_prefix(window) {
+                    self.scanner.consume(end.char_len());
+                    break;
+                }
+            } else if table.match_newline(window).is_some() {
+                break;
+            }
+            self.stage(&mut payload, ch)?;
+        }
+        Ok(payload.writer.count())
+    }
+
+    fn scan_string(
+        &mut self,
+        rule: &StringConfig,
+        opening: SourceSpan,
+        buf: &mut TokenBuf,
+    ) -> Result<usize, LexFailure> {
+        let before = self.count;
+        let ty = rule.id;
+        let token = Token::String { ty };
+        let max = rule.limit.as_usize();
+        let table = &self.lexer.sentinels;
+        let delim = table.string_delim(ty).unwrap();
+        let escape = table.string_escape(ty);
+        let payload_start = self.scanner.cursor();
+        let mut payload = Payload::new(token, &mut buf[..max]);
+        let mut escaped = false;
+        loop {
+            let window = self.scanner.fill()?;
+            let Some(&ch) = window.first() else {
+                if self.recover_utf8()? {
+                    escaped = false;
+                    continue;
+                }
+                if self.count == before {
+                    self.error(LexError::UnterminatedString { ty }, opening)?;
+                }
+                return Ok(0);
+            };
+
+            if !escaped {
+                // When both prefixes match, the longer one wins.
+                if let Some(esc) = escape &&
+                    esc.matches_prefix(window) &&
+                    (esc.char_len() >= delim.char_len() || !delim.matches_prefix(window))
+                {
+                    for &c in esc.chars() {
+                        self.stage(&mut payload, c)?;
+                    }
+                    escaped = true;
+                    continue;
+                }
+                if delim.matches_prefix(window) {
+                    self.scanner.consume(delim.char_len());
+                    break;
+                }
+            }
+            if let Some(nl) = table.match_newline(window) {
+                if !rule.multiline {
+                    let span = self.scanner.span(nl.char_len());
+                    self.error(LexError::NewlineInSingleLineString { ty }, span)?;
+                    // Leave the newline to the normal whitespace scanner.
+                    return Ok(0);
+                }
+                if !escaped {
+                    for &c in nl.chars() {
+                        self.stage(&mut payload, c)?;
+                    }
+                    continue;
+                }
+            }
+            self.stage(&mut payload, ch)?;
+            escaped = false;
+        }
+
+        let len = payload.writer.count();
+        if rule.newline_unindent && self.count == before {
+            let ws = &self.lexer.config.whitespace;
+            match unindent_in_place(buf, len, max, ws) {
+                Ok(len) => return Ok(len),
+                Err(offset) => {
+                    let span = payload_start.span_at(&buf[..len], offset);
+                    self.error(
+                        LexError::TokenOversize {
+                            tag: token.tag_byte(),
+                            max,
+                        },
+                        span,
+                    )?;
+                }
+            }
+        }
+        Ok(len)
+    }
+
+    /// Consume even after overflow, without staging or reporting the run again.
+    fn stage(&mut self, payload: &mut Payload<'_>, ch: char) -> Result<(), LexFailure> {
+        let span = self.scanner.consume(1);
+        if payload.oversized {
+            return Ok(());
+        }
+        let mut utf8 = [0; 4];
+        let bytes = ch.encode_utf8(&mut utf8).as_bytes();
+        let size = if payload.tag == Token::TAG_PUNCT {
+            1
+        } else {
+            bytes.len()
+        };
+        if size > payload.remaining {
+            payload.oversized = true;
+            self.error(
+                LexError::TokenOversize {
+                    tag: payload.tag,
+                    max: payload.max,
+                },
+                span,
+            )?;
+        } else {
+            payload.remaining -= size;
+            payload.writer.write_all(bytes)?;
+        }
+        Ok(())
+    }
 }
 
-/// Appends the UTF-8 encoding of `ch` into `stage`, mapping buffer exhaustion
-/// to [`LexError::TokenOversize`].
-#[inline]
-fn stage_char(
-    stage: &mut ConfinedWriter<&mut [u8], 0, MAX_TOKEN_LEN>,
-    ch: char,
+/// Punctuation is limited in scalars. All other payload limits count UTF-8
+/// bytes.
+struct Payload<'a> {
+    writer: ConfinedWriter<&'a mut [u8], 0, MAX_TOKEN_LEN>,
     tag: u8,
     max: usize,
-) -> Result<(), LexError> {
-    let mut utf8 = [0u8; 4];
-    let bytes = ch.encode_utf8(&mut utf8).as_bytes();
-    stage
-        .write_all(bytes)
-        .map_err(|_| LexError::TokenOversize { tag, max })
+    remaining: usize,
+    oversized: bool,
 }
 
-/// Appends all characters of `pat` into `stage`, mapping buffer exhaustion to
-/// [`LexError::TokenOversize`].
-#[inline]
-fn stage_pattern(
-    stage: &mut ConfinedWriter<&mut [u8], 0, MAX_TOKEN_LEN>,
-    pat: &CharPattern,
-    tag: u8,
-    max: usize,
-) -> Result<(), LexError> {
-    for &ch in pat.chars() {
-        stage_char(stage, ch, tag, max)?;
+impl<'a> Payload<'a> {
+    fn new(token: Token, buf: &'a mut [u8]) -> Self {
+        let max = if token == Token::Punct {
+            Token::MAX_PUNCT_CHARS
+        } else {
+            buf.len()
+        };
+        Self {
+            writer: ConfinedWriter::new(buf),
+            tag: token.tag_byte(),
+            max,
+            remaining: max,
+            oversized: false,
+        }
     }
-    Ok(())
 }

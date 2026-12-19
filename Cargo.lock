@@ -316,6 +316,7 @@ name = "qlex"
 version = "0.1.0"
 dependencies = [
  "amplify",
+ "anstream",
  "clap",
  "serde",
  "strict_encoding",

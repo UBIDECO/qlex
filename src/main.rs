@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 
 use amplify::{Display, Error, From};
-use clap::{Args, Parser};
+use clap::{Args, ColorChoice, Parser, Subcommand};
 use qlex::{
     Config, ConfigError, DecodeStreamError, Decoder, LexFailure, Lexer, MAX_TOKEN_LEN, TokenBuf,
 };
@@ -19,7 +19,16 @@ use qlex::{
 /// Existing regular output files are replaced only after a successful conversion.
 #[derive(Parser)]
 #[command(version)]
-enum Cli {
+struct Cli {
+    /// When to color diagnostics on stderr.
+    #[arg(long, global = true, value_enum, default_value_t = ColorChoice::Auto)]
+    color: ColorChoice,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
     /// Tokenize a source file.
     Lex {
         #[command(flatten)]
@@ -142,15 +151,21 @@ impl Files {
         if result.is_err()
             && let Err(err) = fs::remove_file(&temp)
         {
-            eprintln!("qlex: could not remove {temp:?} ({err})");
+            diagnostics::message("qlex", format_args!("could not remove {temp:?} ({err})"));
         }
         result
     }
 }
 
 fn run(cli: Cli) -> Result<(), CliError> {
-    match cli {
-        Cli::Lex {
+    match cli.color {
+        ColorChoice::Auto => anstream::ColorChoice::Auto,
+        ColorChoice::Always => anstream::ColorChoice::Always,
+        ColorChoice::Never => anstream::ColorChoice::Never,
+    }
+    .write_global();
+    match cli.command {
+        Command::Lex {
             files,
             output,
             max_errors,
@@ -166,7 +181,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
                     .map_err(Into::into)
             })
         }
-        Cli::Decode { files, output } => {
+        Command::Decode { files, output } => {
             require_qlex(&files.input)?;
             let decoder = Decoder::new(files.load_config()?)?;
             files.convert(output, |input, output, buf| {
@@ -189,11 +204,14 @@ fn main() -> ExitCode {
             } else {
                 ""
             };
-            eprintln!("qlex: aborting after {count} error{plural}{reason}");
+            diagnostics::message(
+                "qlex",
+                format_args!("aborting after {count} error{plural}{reason}"),
+            );
             ExitCode::FAILURE
         }
         Err(err) => {
-            eprintln!("qlex: {err}");
+            diagnostics::message("qlex", err);
             ExitCode::FAILURE
         }
     }

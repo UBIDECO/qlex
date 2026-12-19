@@ -60,7 +60,7 @@ mod cli {
 
     use qlex::MAX_TOKEN_LEN;
 
-    const CONFIG: &str = include_str!("../parseltongue.toml");
+    const CONFIG: &str = include_str!("../example/parseltongue.toml");
     const HEADER: &[u8] = b"\x0cParselTongue\x01\0\0\0\0\0";
 
     struct Fixture(PathBuf);
@@ -87,6 +87,7 @@ mod cli {
         fn run(&self, args: &[&str], expected_code: i32) -> String {
             let output = Command::new(env!("CARGO_BIN_EXE_qlex"))
                 .current_dir(&self.0)
+                .env_remove("CLICOLOR_FORCE")
                 .args(args)
                 .output()
                 .unwrap();
@@ -263,6 +264,28 @@ mod cli {
         );
         assert_eq!(dir.read("bad.pt.qlex"), b"preserve");
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn diagnostic_colors_preserve_text_and_caret_alignment() {
+        let dir = Fixture::new();
+        dir.write("bad.pt", "\t漢 'a''b'\n'bad\n");
+        let args = ["lex", "-c", "lang.toml", "bad.pt"];
+        let plain = dir.run(&args, 1);
+        assert!(!plain.contains('\x1b'));
+        assert_eq!(dir.run(&["--color", "never", "lex", "-c", "lang.toml", "bad.pt"], 1), plain);
+
+        let colored = dir.run(&["lex", "-c", "lang.toml", "bad.pt", "--color=always"], 1);
+        assert!(colored.starts_with("\x1b[1m\x1b[91merror\x1b[0m\x1b[1m: "));
+        assert!(colored.contains("\x1b[94m--> \x1b[0mbad.pt:1:7"));
+        assert!(colored.contains("\x1b[94m1\x1b[0m"));
+        assert!(colored.contains("\x1b[94m|\x1b[0m"));
+        assert!(colored.contains("\x1b[91m^^^\x1b[0m"));
+        assert!(colored.ends_with("aborting after 2 errors\x1b[0m\n"));
+        let stripped = ["\x1b[1m", "\x1b[91m", "\x1b[94m", "\x1b[0m"]
+            .into_iter()
+            .fold(colored, |text, code| text.replace(code, ""));
+        assert_eq!(stripped, plain);
     }
 
     #[test]

@@ -8,7 +8,7 @@ can build the same [configuration types](../src/config/mod.rs) directly.
 ## Define a language
 
 This complete example recognizes line comments, block comments and quoted
-strings. The [ParselTongue configuration](../parseltongue.toml) also uses
+strings. The [ParselTongue configuration](../example/parseltongue.toml) also uses
 documentation comments and several overlapping string delimiters.
 
 ```toml

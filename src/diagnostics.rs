@@ -1,11 +1,22 @@
 //! File-backed source excerpts for the CLI. The lexer only supplies spans.
 
+use std::fmt::Display;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
+use anstream::eprintln;
+use clap::builder::styling::{AnsiColor, Style};
 use qlex::{LexDiagnostic, SourceSpan};
 use unicode_width::UnicodeWidthStr;
+
+const ERROR: Style = AnsiColor::BrightRed.on_default().bold();
+const LOCATION: Style = AnsiColor::BrightBlue.on_default().bold();
+const BOLD: Style = Style::new().bold();
+
+pub(super) fn message(label: &str, text: impl Display) {
+    eprintln!("{ERROR}{label}{ERROR:#}{BOLD}: {text}{BOLD:#}");
+}
 
 pub(super) fn reporter(path: &Path, tab_width: u8) -> impl FnMut(LexDiagnostic) + '_ {
     // Open an independent handle only on error. Never seek the lexer's
@@ -13,8 +24,8 @@ pub(super) fn reporter(path: &Path, tab_width: u8) -> impl FnMut(LexDiagnostic) 
     let mut source = None;
     move |diagnostic| {
         let start = diagnostic.span.start;
-        eprintln!("error: {}", diagnostic.error);
-        eprintln!(" --> {}:{}:{}", path.display(), start.line, start.column);
+        message("error", diagnostic.error);
+        eprintln!(" {LOCATION}--> {LOCATION:#}{}:{}:{}", path.display(), start.line, start.column);
         let file = source.get_or_insert_with(|| {
             if path.is_file() {
                 File::open(path).ok()
@@ -84,7 +95,12 @@ fn excerpt(file: &mut File, span: SourceSpan, tab_width: u8) -> io::Result<Strin
     let gutter = " ".repeat(line.to_string().len());
     let spaces = " ".repeat(indent);
     let underline = "^".repeat(width);
-    Ok(format!("{gutter} |\n{line} | {text}\n{gutter} | {spaces}{underline}"))
+    // Insert styles only after measuring the source text in display columns.
+    let bar = format!("{LOCATION}|{LOCATION:#}");
+    Ok(format!(
+        "{gutter} {bar}\n{LOCATION}{line}{LOCATION:#} {bar} {text}\n\
+         {gutter} {bar} {spaces}{ERROR}{underline}{ERROR:#}"
+    ))
 }
 
 fn render(text: &mut String, bytes: &[u8], tab_width: u8) {

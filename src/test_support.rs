@@ -10,7 +10,7 @@ use crate::header::{AsciiName, LangName, Version};
 use crate::{MAX_TOKEN_LEN, TokenBuf};
 
 #[cfg(feature = "cli")]
-pub(crate) const PARSELTONGUE_TOML: &str = include_str!("../parseltongue.toml");
+pub(crate) const PARSELTONGUE_TOML: &str = include_str!("../example/parseltongue.toml");
 
 pub(crate) fn build_parseltongue_config() -> Config {
     let mut strings = StringRules::new();

@@ -26,15 +26,15 @@ cargo build --locked
 work=$(mktemp -d)
 printf "x\t= 'λ'--ok\n\r" > "$work/input.pt"
 
-cargo run --locked -- lex -c parseltongue.toml "$work/input.pt"
-cargo run --locked -- decode -c parseltongue.toml "$work/input.pt.qlex" -o "$work/restored.pt"
+cargo run --locked -- lex -c example/parseltongue.toml "$work/input.pt"
+cargo run --locked -- decode -c example/parseltongue.toml "$work/input.pt.qlex" -o "$work/restored.pt"
 
 printf "x    = 'λ'--ok\n" > "$work/expected.pt"
 cmp "$work/expected.pt" "$work/restored.pt"
 od -An -tx1 -v "$work/input.pt.qlex"
 ```
 
-`cmp` exits silently on success. Under [parseltongue.toml](../parseltongue.toml),
+`cmp` exits silently on success. Under [parseltongue.toml](../example/parseltongue.toml),
 the tab becomes four spaces and the final LF–CR pair becomes one LF. The comment
 ends before the newline. Compare the bytes from `od` with the
 [annotated stream](wire-format.md#worked-example).
@@ -47,6 +47,9 @@ qlex decode --config <CONFIG.toml> <INPUT.qlex> --output <FILE>
 ```
 
 - `-c` and `-o` are the short forms of `--config` and `--output`.
+- Both commands accept `--color auto|always|never` for conversion diagnostics.
+  The default `auto` uses color on supported terminals and respects `NO_COLOR`.
+  Use `--color always` to preserve color through a pipe or `--color never` for plain text.
 - `lex` appends `.qlex` to the full input name when you omit `-o`. The binary
   path must end in the lowercase extension `.qlex` in either direction.
 - `lex` reports source errors until EOF or the error limit, which defaults to

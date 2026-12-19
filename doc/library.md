@@ -35,7 +35,7 @@ qlex = { path = "../qlex", default-features = false, features = ["std", "serde"]
 toml = "1.0"
 ```
 
-Run this example with [parseltongue.toml](../parseltongue.toml) in the working
+Run this example with [parseltongue.toml](../example/parseltongue.toml) in the working
 directory. It keeps the small outputs in memory so you can inspect them.
 
 ```rust

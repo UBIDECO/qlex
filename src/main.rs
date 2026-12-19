@@ -210,15 +210,17 @@ fn main() -> ExitCode {
             limit_reached,
         })) => {
             let plural = if count == 1 { "" } else { "s" };
-            let reason = if limit_reached {
-                " (error limit reached)"
+            if limit_reached {
+                diagnostics::message(
+                    "qlex",
+                    format_args!("aborting after {count} error{plural} (error limit reached)"),
+                );
             } else {
-                ""
-            };
-            diagnostics::message(
-                "qlex",
-                format_args!("aborting after {count} error{plural}{reason}"),
-            );
+                diagnostics::message(
+                    "qlex",
+                    format_args!("scan complete, {count} error{plural} found"),
+                );
+            }
             ExitCode::FAILURE
         }
         Err(err) => {

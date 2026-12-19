@@ -58,7 +58,7 @@ pub(super) fn validate_string_payload(
     if !rule.multiline && has_enabled_newline(text, ws) {
         return Err(DecodeStreamError::InvalidTokenPayload {
             tag,
-            reason: "newline is not allowed inside single-line string payload",
+            reason: "contains a line break",
         });
     }
 
@@ -78,7 +78,7 @@ pub(super) fn validate_string_payload(
         if text.contains(delim) {
             return Err(DecodeStreamError::InvalidTokenPayload {
                 tag,
-                reason: "string payload contains unescaped closing delimiter",
+                reason: "contains an unescaped closing delimiter",
             });
         }
         return Ok(());
@@ -97,14 +97,14 @@ pub(super) fn validate_string_payload(
             let Some(escaped_ch) = rem.chars().next() else {
                 return Err(DecodeStreamError::InvalidTokenPayload {
                     tag,
-                    reason: "dangling escape sequence at end of string payload",
+                    reason: "ends with an incomplete escape sequence",
                 });
             };
             rem = &rem[escaped_ch.len_utf8()..];
         } else if rem.starts_with(delim) {
             return Err(DecodeStreamError::InvalidTokenPayload {
                 tag,
-                reason: "string payload contains unescaped closing delimiter",
+                reason: "contains an unescaped closing delimiter",
             });
         } else {
             let ch = rem.chars().next().unwrap_or_else(|| unreachable!());

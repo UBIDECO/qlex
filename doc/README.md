@@ -69,11 +69,11 @@ to see the options for the checked-out version.
 
 ## Read a source diagnostic
 
-With the ParselTongue rules, two adjacent single-quoted strings have the
-same token tag. For a file named `example.pt`, the lexer marks the second string.
+With the ParselTongue rules, two adjacent single-quoted strings both use
+the `single` rule. For a file named `example.pt`, the lexer marks the second string.
 
 ```text
-error: disallowed consecutive tokens with identical wire tag 0x50
+error: consecutive `single` string literals are not allowed
  --> example.pt:1:4
   |
 1 | 'a''b'

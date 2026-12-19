@@ -11,7 +11,7 @@ use std::process::{self, ExitCode};
 use amplify::{Display, Error, From};
 use clap::{Args, ColorChoice, Parser, Subcommand};
 use qlex::{
-    Config, ConfigError, DecodeStreamError, Decoder, LexFailure, Lexer, MAX_TOKEN_LEN, TokenBuf,
+    Config, ConfigError, Decoder, LexFailure, Lexer, MAX_STRING_RULES, MAX_TOKEN_LEN, TokenBuf,
 };
 
 /// Convert between UTF-8 source files and binary .qlex token streams.
@@ -75,12 +75,13 @@ enum CliError {
     /// invalid language configuration ({0})
     #[from]
     Config(ConfigError),
+    /// string rules `{0}` and `{1}` must have different IDs
+    DuplicateStringId(String, String),
     #[display(inner)]
     #[from]
     Lex(LexFailure),
     #[display(inner)]
-    #[from(DecodeStreamError)]
-    Decode(Box<DecodeStreamError>),
+    Decode(String),
 }
 
 fn require_qlex(path: &Path) -> Result<(), CliError> {
@@ -95,7 +96,16 @@ impl Files {
     fn load_config(&self) -> Result<Config, CliError> {
         let text = fs::read_to_string(&self.config)
             .map_err(|e| CliError::File("read", self.config.clone(), e))?;
-        toml::from_str(&text).map_err(|e| CliError::Toml(self.config.clone(), Box::new(e)))
+        let config: Config =
+            toml::from_str(&text).map_err(|e| CliError::Toml(self.config.clone(), Box::new(e)))?;
+        // Identify both conflicting names before the engine takes ownership of the rules.
+        let mut names = [None; MAX_STRING_RULES];
+        for (name, rule) in &config.strings {
+            if let Some(other) = names[usize::from(rule.id.to_u8())].replace(name.as_str()) {
+                return Err(CliError::DuplicateStringId(other.to_owned(), name.to_string()));
+            }
+        }
+        Ok(config)
     }
 
     fn create_temp(&self, output: &Path, temp: &Path) -> Result<File, CliError> {
@@ -174,8 +184,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             require_qlex(&output)?;
             let lexer = Lexer::new(files.load_config()?)?;
             files.convert(output, |input, output, buf| {
-                let tab_width = lexer.config().whitespace.tab.spaces;
-                let report = diagnostics::reporter(&files.input, tab_width);
+                let report = diagnostics::reporter(&files.input, lexer.config());
                 lexer
                     .lex_std(input, output, buf, max_errors, report)
                     .map_err(Into::into)
@@ -185,7 +194,9 @@ fn run(cli: Cli) -> Result<(), CliError> {
             require_qlex(&files.input)?;
             let decoder = Decoder::new(files.load_config()?)?;
             files.convert(output, |input, output, buf| {
-                decoder.decode_std(input, output, buf).map_err(Into::into)
+                decoder
+                    .decode_std(input, output, buf)
+                    .map_err(|err| CliError::Decode(err.display_with(decoder.config()).to_string()))
             })
         }
     }

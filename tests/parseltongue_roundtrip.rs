@@ -227,12 +227,15 @@ mod cli {
             String::from("name = "),
             CONFIG.replace("ParselTongue", "bad name"),
             CONFIG.replace("20bit", "24bit"),
-            CONFIG.replace("id = 1", "id = 0"),
         ] {
             dir.write("lang.toml", config);
             dir.run(&["lex", "-c", "lang.toml", "input.pt"], 1);
             assert!(!dir.0.join("input.pt.qlex").exists());
         }
+        dir.write("lang.toml", CONFIG.replace("id = 1", "id = 0"));
+        let stderr = dir.run(&["lex", "-c", "lang.toml", "input.pt"], 1);
+        assert!(stderr.contains("string rules `double` and `single` must have different IDs"));
+        assert!(!dir.0.join("input.pt.qlex").exists());
     }
 
     #[test]
@@ -244,17 +247,17 @@ mod cli {
         assert_eq!(
             stderr,
             concat!(
-                "error: disallowed consecutive tokens with identical wire tag 0x50\n",
+                "error: consecutive `single` string literals are not allowed\n",
                 " --> bad.pt:2:9\n",
                 "  |\n",
                 "2 |     漢e\u{301} 'a''x' 'bad\n",
                 "  |            ^^^\n\n",
-                "error: newline is not allowed inside single-line string literal of type 0\n",
+                "error: `single` string literals cannot contain line breaks\n",
                 " --> bad.pt:2:17\n",
                 "  |\n",
                 "2 |     漢e\u{301} 'a''x' 'bad\n",
                 "  |                    ^\n\n",
-                "error: unterminated doc-multi-line comment\n",
+                "error: unterminated multi-line documentation comment\n",
                 " --> bad.pt:3:1\n",
                 "  |\n",
                 "3 | {-- unclosed\n",
@@ -264,6 +267,46 @@ mod cli {
         );
         assert_eq!(dir.read("bad.pt.qlex"), b"preserve");
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn errors_use_configured_string_names_even_for_sparse_ids() {
+        let dir = Fixture::new();
+        let config = CONFIG.replace(
+            "single = { id = 0, delim = \"'\", limit = \"8bit\"",
+            "quoted_text = { id = 15, delim = \"'\", limit = 3",
+        );
+        dir.write("lang.toml", config);
+        dir.write("bad.pt", "'a''b' 'bad\n'long' 'ok");
+        let stderr = dir.run(&["lex", "-c", "lang.toml", "bad.pt"], 1);
+        let messages: Vec<_> = stderr.lines().filter(|s| s.starts_with("error: ")).collect();
+        assert_eq!(
+            messages,
+            [
+                "error: consecutive `quoted_text` string literals are not allowed",
+                "error: `quoted_text` string literals cannot contain line breaks",
+                "error: `quoted_text` string literal exceeds the limit of 3 bytes",
+                "error: unterminated `quoted_text` string literal",
+            ]
+        );
+
+        let decode = ["decode", "-c", "lang.toml", "bad.qlex", "-o", "out.pt"];
+        for (record, expected) in [
+            (
+                &[0x5f, 1, b'a', 0x5f, 1, b'b'][..],
+                "consecutive `quoted_text` string literals are not allowed",
+            ),
+            (
+                &[0x5f, 4],
+                "decoded `quoted_text` string literal exceeds the limit of 3 bytes (found 4 bytes)",
+            ),
+            (&[0x5f, 1, b'\n'], "invalid `quoted_text` string literal (contains a line break)"),
+            (&[0x50], ".qlex stream uses a string rule missing from the configuration"),
+            (&[0xff], ".qlex stream contains an unknown token"),
+        ] {
+            dir.write("bad.qlex", [HEADER, record].concat());
+            assert_eq!(dir.run(&decode, 1), format!("qlex: {expected}\n"));
+        }
     }
 
     #[test]

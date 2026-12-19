@@ -56,7 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let max_errors = NonZeroU32::new(20).unwrap();
     let written = lexer.lex_std(source.as_bytes(), &mut wire, &mut buf, max_errors, |d| {
         let start = d.span.start;
-        eprintln!("{}:{}: {}", start.line, start.column, d.error);
+        eprintln!("{}:{}: {}", start.line, start.column, d.error.display_with(lexer.config()));
     })?;
     assert_eq!(written, wire.len() as u64);
 
@@ -146,6 +146,11 @@ Both `lex` and `lex_std` take two arguments after the scratch buffer, a
 `NonZeroU32` error limit and an `FnMut(LexDiagnostic)` callback. Each source
 error is delivered as soon as it is detected. A limit of `NonZeroU32::MIN`
 stops at the first diagnostic. This replaces the previous three-argument API.
+
+Both `LexError` and `DecodeStreamError` support `display_with(config)`.
+Pass the configuration used for that stream to show the string rule name,
+such as `single`. Plain `Display` uses generic string descriptions. The
+structured errors retain the original tags and IDs for programmatic use.
 
 Each diagnostic contains an owned `error` and a half-open `span`. The
 `start` and `end` positions record a zero-based byte `offset` and one-based

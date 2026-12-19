@@ -219,14 +219,14 @@ impl Decoder {
             if !is_ident_char(ch) || ch == ' ' || ch == '\t' {
                 return Err(DecodeStreamError::InvalidTokenPayload {
                     tag,
-                    reason: "identifier contains punctuation or horizontal whitespace",
+                    reason: "contains punctuation, a space or a tab",
                 });
             }
         }
         if contains_top_sentinel(text, &self.config) {
             return Err(DecodeStreamError::InvalidTokenPayload {
                 tag,
-                reason: "identifier contains configured lexical sentinel",
+                reason: "contains a delimiter, comment marker or line break",
             });
         }
 
@@ -257,7 +257,7 @@ impl Decoder {
             if !is_punct_char(ch) {
                 return Err(DecodeStreamError::InvalidTokenPayload {
                     tag,
-                    reason: "punctuation token contains non-punctuation character",
+                    reason: "contains a character outside the punctuation and symbol classes",
                 });
             }
             char_count += 1;
@@ -272,7 +272,7 @@ impl Decoder {
         if contains_top_sentinel(text, &self.config) {
             return Err(DecodeStreamError::InvalidTokenPayload {
                 tag,
-                reason: "punctuation token contains configured lexical sentinel",
+                reason: "contains a delimiter, comment marker or line break",
             });
         }
 
@@ -297,7 +297,7 @@ impl Decoder {
                 if has_enabled_newline(text, &self.config.whitespace) {
                     return Err(DecodeStreamError::InvalidTokenPayload {
                         tag,
-                        reason: "single-line comment payload contains enabled newline",
+                        reason: "contains a line break",
                     });
                 }
                 writer.write_all(prefix.as_bytes())?;
@@ -311,7 +311,7 @@ impl Decoder {
                 if has_enabled_newline(text, &self.config.whitespace) {
                     return Err(DecodeStreamError::InvalidTokenPayload {
                         tag,
-                        reason: "doc-single-line comment payload contains enabled newline",
+                        reason: "contains a line break",
                     });
                 }
                 writer.write_all(prefix.as_bytes())?;
@@ -325,7 +325,7 @@ impl Decoder {
                 if text.contains(pair.end.as_str()) {
                     return Err(DecodeStreamError::InvalidTokenPayload {
                         tag,
-                        reason: "multi-line comment payload contains closing delimiter",
+                        reason: "contains the closing delimiter",
                     });
                 }
                 writer.write_all(pair.start.as_bytes())?;
@@ -340,7 +340,7 @@ impl Decoder {
                 if text.contains(pair.end.as_str()) {
                     return Err(DecodeStreamError::InvalidTokenPayload {
                         tag,
-                        reason: "doc-multi-line comment payload contains closing delimiter",
+                        reason: "contains the closing delimiter",
                     });
                 }
                 writer.write_all(pair.start.as_bytes())?;

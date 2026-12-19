@@ -7,7 +7,7 @@ use std::path::Path;
 
 use anstream::eprintln;
 use clap::builder::styling::{AnsiColor, Style};
-use qlex::{LexDiagnostic, SourceSpan};
+use qlex::{Config, LexDiagnostic, SourceSpan};
 use unicode_width::UnicodeWidthStr;
 
 const ERROR: Style = AnsiColor::BrightRed.on_default().bold();
@@ -18,13 +18,14 @@ pub(super) fn message(label: &str, text: impl Display) {
     eprintln!("{ERROR}{label}{ERROR:#}{BOLD}: {text}{BOLD:#}");
 }
 
-pub(super) fn reporter(path: &Path, tab_width: u8) -> impl FnMut(LexDiagnostic) + '_ {
+pub(super) fn reporter<'a>(path: &'a Path, config: &'a Config) -> impl FnMut(LexDiagnostic) + 'a {
     // Open an independent handle only on error. Never seek the lexer's
     // buffered input, or try to reopen a pipe for a second read.
     let mut source = None;
+    let tab_width = config.whitespace.tab.spaces;
     move |diagnostic| {
         let start = diagnostic.span.start;
-        message("error", diagnostic.error);
+        message("error", diagnostic.error.display_with(config));
         eprintln!(" {LOCATION}--> {LOCATION:#}{}:{}:{}", path.display(), start.line, start.column);
         let file = source.get_or_insert_with(|| {
             if path.is_file() {

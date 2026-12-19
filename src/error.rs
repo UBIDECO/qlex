@@ -1,5 +1,7 @@
 //! Unified `no_std` / `no_alloc` error types for `qlex`.
 
+mod display;
+
 use core::num::ParseIntError;
 use core::str::Utf8Error;
 
@@ -12,7 +14,8 @@ use strict_encoding::DecodeError;
 use crate::header::{LangName, Version};
 use crate::token::Comment;
 
-/// Errors occurring when validating or constructing an [`crate::header::AsciiName`] / [`LangName`].
+/// Errors occurring when validating or constructing an
+/// [`crate::header::AsciiName`] / [`LangName`].
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug, Display, Error, From)]
 #[display(doc_comments)]
 pub enum AsciiNameError {
@@ -73,7 +76,7 @@ pub enum ConfigError {
     Confinement(confined::Error),
     /// duplicate string rule name in configuration
     DuplicateRuleName,
-    /// duplicate string rule id {id} in configuration
+    /// each string rule must have a unique ID
     DuplicateStringId {
         /// Duplicated 4-bit string rule identifier.
         id: u4,
@@ -96,42 +99,42 @@ pub enum ConfigError {
 }
 
 /// Errors occurring during streaming lexical analysis (`Lexer`).
-#[derive(Clone, Eq, PartialEq, Debug, Display, Error, From)]
-#[display(doc_comments)]
+#[derive(Clone, Eq, PartialEq, Debug, Error, From)]
 pub enum LexError {
-    /// lexer I/O error: {0}
+    /// A read, write or flush failed.
     #[from]
     #[cfg_attr(feature = "std", from(std::io::Error))]
     Io(IoError),
-    /// lexer confinement error: {0}
+    /// A lexer storage bound was exceeded.
     #[from]
     Confinement(confined::Error),
-    /// invalid UTF-8 sequence in source input
+    /// The source contains an invalid UTF-8 sequence.
     #[from(Utf8Error)]
     InvalidUtf8,
-    /// token with wire tag 0x{tag:02X} exceeds maximum limit of {max}
+    /// A token exceeded its length limit.
     TokenOversize {
         /// 1-byte `(type, subtype)` wire tag of the oversize token.
         tag: u8,
-        /// Maximum permitted count, character length, or byte length for that token.
+        /// Maximum permitted count, character length, or byte length for that
+        /// token.
         max: usize,
     },
-    /// disallowed consecutive tokens with identical wire tag 0x{tag:02X}
+    /// Two consecutive tokens have the same kind and subtype.
     ConsecutiveSameToken {
         /// Repeated 1-byte `(type, subtype)` wire tag.
         tag: u8,
     },
-    /// unterminated string literal of type {ty}
+    /// A string literal has no closing delimiter.
     UnterminatedString {
         /// 4-bit string rule identifier.
         ty: u4,
     },
-    /// unterminated {kind} comment
+    /// A comment has no closing delimiter.
     UnterminatedComment {
         /// Comment subtype.
         kind: Comment,
     },
-    /// newline is not allowed inside single-line string literal of type {ty}
+    /// A single-line string literal contains a newline.
     NewlineInSingleLineString {
         /// 4-bit string rule identifier.
         ty: u4,
@@ -146,7 +149,8 @@ pub struct SourcePosition {
     pub offset: u64,
     /// One-based line number. CRLF, lone CR and lone LF each start a new line.
     pub line: u64,
-    /// One-based Unicode scalar column. A tab or malformed UTF-8 sequence counts once.
+    /// One-based Unicode scalar column. A tab or malformed UTF-8 sequence
+    /// counts once.
     pub column: u64,
 }
 
@@ -186,50 +190,50 @@ pub enum LexFailure {
     Fatal(LexError),
 }
 
-/// Errors occurring when decoding a `.qlex` binary stream back into source code (`Decoder`).
+/// Errors occurring when decoding a `.qlex` binary stream back into source code
+/// (`Decoder`).
 // `no_alloc` support precludes boxing inline `LangName` (`HeaplessString<255>`) fields.
 #[allow(clippy::large_enum_variant)]
-#[derive(Clone, Eq, PartialEq, Debug, Display, Error, From)]
-#[display(doc_comments)]
+#[derive(Clone, Eq, PartialEq, Debug, Error, From)]
 pub enum DecodeStreamError {
-    /// .qlex strict decode error: {0}
+    /// A strict decoding error in the input stream.
     #[from]
     #[from(confined::Error)]
     #[from(Utf8Error)]
     Decode(DecodeError),
-    /// decoder I/O error: {0}
+    /// A read, write or flush failed.
     #[from]
     #[cfg_attr(feature = "std", from(std::io::Error))]
     Io(IoError),
-    /// .qlex header language mismatch: expected `{expected}`, found `{found}`
+    /// The language in the header differs from the configured language.
     HeaderNameMismatch {
         /// Language name expected by `Config`.
         expected: LangName,
         /// Language name decoded from `.qlex` stream header.
         found: LangName,
     },
-    /// .qlex header version mismatch: expected {expected}, found {found}
+    /// The language version differs from the configured version.
     HeaderVersionMismatch {
         /// Version expected by `Config`.
         expected: Version,
         /// Version decoded from `.qlex` stream header.
         found: Version,
     },
-    /// .qlex stream references unconfigured string type {ty}
+    /// The stream uses a string rule absent from the configuration.
     UnknownStringType {
         /// Unconfigured 4-bit string rule identifier.
         ty: u4,
     },
-    /// .qlex stream references unconfigured {kind} comment
+    /// The stream uses an unconfigured comment kind.
     UnconfiguredComment {
         /// Unconfigured comment subtype.
         kind: Comment,
     },
-    /// .qlex stream contains Tabs token when whitespace.tab.join is true
+    /// The stream contains tabs but the language requires expanding them.
     UnexpectedTabs,
-    /// .qlex stream contains Newline token when no newline is enabled
+    /// The stream contains a line break but the language has no newline rule.
     NoNewlineConfigured,
-    /// decoded token 0x{tag:02X} length {len} exceeds maximum {max}
+    /// A decoded token exceeded its length limit.
     TokenOversize {
         /// 1-byte `(type, subtype)` wire tag.
         tag: u8,
@@ -238,7 +242,7 @@ pub enum DecodeStreamError {
         /// Maximum permitted count, char length, or byte length.
         max: usize,
     },
-    /// decoded token 0x{tag:02X} length {len} is below minimum {min}
+    /// A decoded token is shorter than its minimum length.
     TokenUndersize {
         /// 1-byte `(type, subtype)` wire tag.
         tag: u8,
@@ -247,12 +251,12 @@ pub enum DecodeStreamError {
         /// Minimum required length.
         min: usize,
     },
-    /// disallowed consecutive tokens with identical wire tag 0x{tag:02X}
+    /// Two consecutive tokens have the same kind and subtype.
     ConsecutiveSameToken {
         /// Repeated 1-byte `(type, subtype)` wire tag.
         tag: u8,
     },
-    /// invalid payload for token 0x{tag:02X}: {reason}
+    /// The token contents violate the language rules.
     InvalidTokenPayload {
         /// 1-byte `(type, subtype)` wire tag.
         tag: u8,
@@ -280,8 +284,9 @@ mod tests {
 
     use super::{AsciiNameError, ConfigError, DecodeStreamError, LexError, LimitError};
     use crate::header::{LangName, Version};
-    use crate::token::{Comment, Token};
-    use crate::{TokenBuf, MAX_TOKEN_LEN};
+    use crate::test_support::build_parseltongue_config;
+    use crate::token::{Comment, Token, Whitespace};
+    use crate::{MAX_TOKEN_LEN, TokenBuf};
 
     fn assert_core_error<E: CoreError>(err: &E) {
         assert!(err.source().is_none());
@@ -302,9 +307,7 @@ mod tests {
             out
         }
 
-        fn as_str(&self) -> &str {
-            core::str::from_utf8(&self.buf[..self.len]).unwrap()
-        }
+        fn as_str(&self) -> &str { core::str::from_utf8(&self.buf[..self.len]).unwrap() }
     }
 
     impl Write for StackText {
@@ -314,6 +317,52 @@ mod tests {
             self.len = end;
             Ok(())
         }
+    }
+
+    #[test]
+    fn token_names_and_length_units_use_the_active_configuration_without_allocation() {
+        let config = build_parseltongue_config();
+        for (token, max, expected) in [
+            (Token::Punct, 32, "punctuation sequence exceeds the limit of 32 characters"),
+            (Token::Whitespace(Whitespace::Spaces(1)), 255, "more than 255 consecutive spaces"),
+            (Token::Whitespace(Whitespace::Tabs(1)), 255, "more than 255 consecutive tabs"),
+            (
+                Token::Whitespace(Whitespace::Newline(1)),
+                255,
+                "more than 255 consecutive line breaks",
+            ),
+            (
+                Token::Comment(Comment::DocSingleLine),
+                8,
+                "single-line documentation comment exceeds the limit of 8 bytes",
+            ),
+            (
+                Token::String { ty: u4::with(3) },
+                1,
+                "`backtick` string literal exceeds the limit of 1 byte",
+            ),
+        ] {
+            let err = LexError::TokenOversize {
+                tag: token.tag_byte(),
+                max,
+            };
+            assert_eq!(StackText::render(&err.display_with(&config)).as_str(), expected);
+        }
+
+        let missing = LexError::UnterminatedString { ty: u4::with(15) };
+        assert_eq!(
+            StackText::render(&missing.display_with(&config)).as_str(),
+            "unterminated string literal"
+        );
+        let short = DecodeStreamError::TokenUndersize {
+            tag: Token::TAG_IDENT,
+            len: 0,
+            min: 1,
+        };
+        assert_eq!(
+            StackText::render(&short).as_str(),
+            "decoded identifier must contain at least 1 byte (found 0 bytes)"
+        );
     }
 
     #[test]
@@ -355,20 +404,25 @@ mod tests {
             max: 255,
         };
         assert_core_error(&lex_oversize);
-        assert!(StackText::render(&lex_oversize).as_str().contains("0x10"));
+        assert_eq!(
+            StackText::render(&lex_oversize).as_str(),
+            "identifier exceeds the limit of 255 bytes"
+        );
 
         let lex_consec = LexError::ConsecutiveSameToken {
             tag: Token::String { ty: u4::with(0) }.tag_byte(),
         };
-        assert!(StackText::render(&lex_consec).as_str().contains("0x50"));
+        assert_eq!(
+            StackText::render(&lex_consec).as_str(),
+            "consecutive string literals are not allowed"
+        );
 
-        // Verify derived `Comment` Display is used in `LexError` and `DecodeStreamError` diagnostics.
         let lex_unterm_comment = LexError::UnterminatedComment {
             kind: Comment::DocMultiLine,
         };
         assert_eq!(
             StackText::render(&lex_unterm_comment).as_str(),
-            "unterminated doc-multi-line comment"
+            "unterminated multi-line documentation comment"
         );
 
         let bad_utf8 = core::hint::black_box([0xFFu8]);
@@ -395,24 +449,24 @@ mod tests {
             let std_err = std::io::Error::from(std::io::ErrorKind::BrokenPipe);
             assert!(matches!(LexError::from(std_err), LexError::Io(_)));
             let std_err2 = std::io::Error::from(std::io::ErrorKind::BrokenPipe);
-            assert!(matches!(
-                DecodeStreamError::from(std_err2),
-                DecodeStreamError::Io(_)
-            ));
+            assert!(matches!(DecodeStreamError::from(std_err2), DecodeStreamError::Io(_)));
         }
 
         let dec_consec = DecodeStreamError::ConsecutiveSameToken {
             tag: Token::Comment(Comment::MultiLine).tag_byte(),
         };
         assert_core_error(&dec_consec);
-        assert!(StackText::render(&dec_consec).as_str().contains("0x32"));
+        assert_eq!(
+            StackText::render(&dec_consec).as_str(),
+            "consecutive multi-line comments are not allowed"
+        );
 
         let dec_unconf = DecodeStreamError::UnconfiguredComment {
             kind: Comment::SingleLine,
         };
         assert_eq!(
             StackText::render(&dec_unconf).as_str(),
-            ".qlex stream references unconfigured single-line comment"
+            "single-line comments are disabled in this configuration"
         );
 
         let dec_hdr = DecodeStreamError::HeaderVersionMismatch {
@@ -425,7 +479,11 @@ mod tests {
             expected: LangName::try_from_str("ParselTongue").unwrap(),
             found: LangName::try_from_str("c++").unwrap(),
         };
-        assert!(StackText::render(&dec_name).as_str().contains("ParselTongue"));
+        assert!(
+            StackText::render(&dec_name)
+                .as_str()
+                .contains("ParselTongue")
+        );
 
         #[cfg(feature = "alloc")]
         {
@@ -433,10 +491,13 @@ mod tests {
             assert!(String::from(name_err).contains("invalid ASCII name length"));
             assert!(String::from(lim_err).contains("1048577"));
             assert!(String::from(cfg_err).contains("1048577"));
-            assert_eq!(String::from(lex_unterm_comment), "unterminated doc-multi-line comment");
+            assert_eq!(
+                String::from(lex_unterm_comment),
+                "unterminated multi-line documentation comment"
+            );
             assert_eq!(
                 String::from(dec_unconf),
-                ".qlex stream references unconfigured single-line comment"
+                "single-line comments are disabled in this configuration"
             );
         }
     }

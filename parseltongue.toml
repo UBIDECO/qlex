@@ -10,7 +10,7 @@ lfcr = true
 [strings]
 single = { id = 0, delim = "'", limit = "8bit", multiline = false, escape = "\\" }
 double = { id = 1, delim = '"', limit = "16bit", multiline = true, escape = "\\" }
-tripple = { id = 2, delim = '"""', limit = "24bit", multiline = true, newline-unindent = true, escape = "\\" }
+tripple = { id = 2, delim = '"""', limit = "20bit", multiline = true, newline-unindent = true, escape = "\\" }
 backtick = { id = 3, delim = "`", limit = "8bit", multiline = false, escape = "\\" }
 
 [comments]

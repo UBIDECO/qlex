@@ -262,7 +262,7 @@ mod cli {
                 "  |\n",
                 "3 | {-- unclosed\n",
                 "  | ^^^\n\n",
-                "qlex: aborting after 3 errors\n",
+                "qlex: scan complete, 3 errors found\n",
             )
         );
         assert_eq!(dir.read("bad.pt.qlex"), b"preserve");
@@ -324,11 +324,22 @@ mod cli {
         assert!(colored.contains("\x1b[94m1\x1b[0m"));
         assert!(colored.contains("\x1b[94m|\x1b[0m"));
         assert!(colored.contains("\x1b[91m^^^\x1b[0m"));
-        assert!(colored.ends_with("aborting after 2 errors\x1b[0m\n"));
+        assert!(colored.ends_with("scan complete, 2 errors found\x1b[0m\n"));
         let stripped = ["\x1b[1m", "\x1b[91m", "\x1b[94m", "\x1b[0m"]
             .into_iter()
             .fold(colored, |text, code| text.replace(code, ""));
         assert_eq!(stripped, plain);
+    }
+
+    #[test]
+    fn one_error_summary_distinguishes_a_complete_scan_from_the_error_limit() {
+        let dir = Fixture::new();
+        dir.write("bad.pt", "'a''b'\nvalid trailing input\n");
+        let complete = dir.run(&["lex", "-c", "lang.toml", "bad.pt"], 1);
+        assert!(complete.ends_with("qlex: scan complete, 1 error found\n"));
+
+        let limited = dir.run(&["lex", "-c", "lang.toml", "bad.pt", "--max-errors", "1"], 1);
+        assert!(limited.ends_with("qlex: aborting after 1 error (error limit reached)\n"));
     }
 
     #[test]

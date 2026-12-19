@@ -175,6 +175,7 @@ fn decoder_owns_config_by_value_getters_and_validates_on_construction() {
     dup_id
         .strings
         .insert(AsciiName::try_from_str("dup").unwrap(), StringConfig {
+            max_len: None,
             id: u4::with(0),
             delim: delim_from_str("~").unwrap(),
             limit: Limit::BITS_8,
@@ -464,7 +465,7 @@ fn header_mismatches_invalid_ascii_names_unknown_tags_and_truncations_rejected()
         let hdr_len = write_header(&cfg, &mut raw);
 
         // Unknown token wire tags
-        for bad_tag in [0x00u8, 0x11, 0x21, 0x30, 0x35, 0x40, 0x44, 0x60, 0xFF] {
+        for bad_tag in [0x00u8, 0x11, 0x21, 0x2f, 0x40, 0x44, 0x60, 0xFF] {
             raw[hdr_len] = bad_tag;
             assert_eq!(
                 decoder.decode(&raw[..hdr_len + 1], &mut out[..], buf),
@@ -587,6 +588,7 @@ fn custom_numeric_limits_1mib_boundaries_and_ident_punct_bounds() {
     let mut strings = StringRules::new();
     strings
         .insert(AsciiName::try_from_str("s100").unwrap(), StringConfig {
+            max_len: None,
             id: u4::with(0),
             delim: delim_from_str("'").unwrap(),
             limit: Limit::try_from_u32(100).unwrap(),
@@ -597,6 +599,7 @@ fn custom_numeric_limits_1mib_boundaries_and_ident_punct_bounds() {
         .unwrap();
     strings
         .insert(AsciiName::try_from_str("s4096").unwrap(), StringConfig {
+            max_len: None,
             id: u4::with(1),
             delim: delim_from_str("\"").unwrap(),
             limit: Limit::try_from_u32(4096).unwrap(),
@@ -607,6 +610,7 @@ fn custom_numeric_limits_1mib_boundaries_and_ident_punct_bounds() {
         .unwrap();
     strings
         .insert(AsciiName::try_from_str("s20bit").unwrap(), StringConfig {
+            max_len: None,
             id: u4::with(2),
             delim: delim_from_str("`").unwrap(),
             limit: Limit::BITS_20, // 1_048_575
@@ -617,6 +621,7 @@ fn custom_numeric_limits_1mib_boundaries_and_ident_punct_bounds() {
         .unwrap();
     strings
         .insert(AsciiName::try_from_str("smax").unwrap(), StringConfig {
+            max_len: None,
             id: u4::with(3),
             delim: delim_from_str("~").unwrap(),
             limit: Limit::MAX, // 1_048_576
@@ -632,10 +637,10 @@ fn custom_numeric_limits_1mib_boundaries_and_ident_punct_bounds() {
         whitespace: WhitespaceConfig::default(),
         strings,
         comments: CommentsConfig {
-            singleline: Some(delim_from_str("#").unwrap()),
-            doc_singleline: None,
-            multiline: Some(DelimPair::try_from_strs("/*", "*/").unwrap()),
-            doc_multiline: None,
+            singleline: delim_from_str("#").unwrap().into(),
+            doc_singleline: Default::default(),
+            multiline: DelimPair::try_from_strs("/*", "*/").unwrap().into(),
+            doc_multiline: Default::default(),
         },
     };
     let decoder = Decoder::new(cfg.clone()).unwrap();
@@ -1012,6 +1017,7 @@ fn rejects_unconfigured_subtypes_invalid_utf8_and_smuggled_delimiters() {
         let mut uni_strings = StringRules::new();
         uni_strings
             .insert(AsciiName::try_from_str("crab16").unwrap(), StringConfig {
+                max_len: None,
                 id: u4::with(7),
                 delim: delim_from_str(sixteen_crabs).unwrap(),
                 limit: Limit::BITS_8,
@@ -1022,6 +1028,7 @@ fn rejects_unconfigured_subtypes_invalid_utf8_and_smuggled_delimiters() {
             .unwrap();
         uni_strings
             .insert(AsciiName::try_from_str("prefix_quote").unwrap(), StringConfig {
+                max_len: None,
                 id: u4::with(1),
                 delim: delim_from_str("'").unwrap(),
                 limit: Limit::BITS_8,

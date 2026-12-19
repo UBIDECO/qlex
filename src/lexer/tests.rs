@@ -1,4 +1,5 @@
 mod diagnostics;
+mod limits;
 
 use core::num::NonZeroU32;
 
@@ -406,6 +407,7 @@ fn newline_unindent_strips_common_indent_and_handles_tabs_and_lfcr() {
     // Pass B and limit enforcement after unindent.
     cfg.strings
         .insert(AsciiName::try_from_str("small_unindent").unwrap(), StringConfig {
+            max_len: None,
             id: u4::with(4),
             delim: delim_from_str("'''").unwrap(),
             limit: Limit::try_from_u32(64).unwrap(),
@@ -462,6 +464,7 @@ fn newline_unindent_strips_common_indent_and_handles_tabs_and_lfcr() {
     let mut tight_strings = StringRules::new();
     tight_strings
         .insert(AsciiName::try_from_str("tight").unwrap(), StringConfig {
+            max_len: None,
             id: u4::with(0),
             delim: delim_from_str("'''").unwrap(),
             limit: Limit::try_from_u32(10).unwrap(),
@@ -502,6 +505,7 @@ fn sixteen_char_unicode_sentinel_lookahead_stops_punct_exactly() {
     let mut strings = StringRules::new();
     strings
         .insert(AsciiName::try_from_str("crab16").unwrap(), StringConfig {
+            max_len: None,
             id: u4::with(7),
             delim: delim_from_str(sixteen_crabs).unwrap(),
             limit: Limit::BITS_8,
@@ -585,6 +589,7 @@ fn custom_numeric_limits_select_canonical_wire_prefix_and_enforce_exact_bounds()
     // Rule 0: limit = 5 (u8 prefix)
     strings
         .insert(AsciiName::try_from_str("lim5").unwrap(), StringConfig {
+            max_len: None,
             id: u4::with(0),
             delim: delim_from_str("'").unwrap(),
             limit: Limit::try_from_u32(5).unwrap(),
@@ -596,6 +601,7 @@ fn custom_numeric_limits_select_canonical_wire_prefix_and_enforce_exact_bounds()
     // Rule 1: limit = 256 (u16 LE prefix, just above U8MAX)
     strings
         .insert(AsciiName::try_from_str("lim256").unwrap(), StringConfig {
+            max_len: None,
             id: u4::with(1),
             delim: delim_from_str("\"").unwrap(),
             limit: Limit::try_from_u32(256).unwrap(),
@@ -607,6 +613,7 @@ fn custom_numeric_limits_select_canonical_wire_prefix_and_enforce_exact_bounds()
     // Rule 2: limit = 65536 (u24 LE prefix, just above U16MAX)
     strings
         .insert(AsciiName::try_from_str("lim65536").unwrap(), StringConfig {
+            max_len: None,
             id: u4::with(2),
             delim: delim_from_str("`").unwrap(),
             limit: Limit::try_from_u32(65_536).unwrap(),
@@ -618,6 +625,7 @@ fn custom_numeric_limits_select_canonical_wire_prefix_and_enforce_exact_bounds()
     // Rule 3: limit = MAX_TOKEN_LEN (1 << 20 = 1,048,576, u24 LE prefix)
     strings
         .insert(AsciiName::try_from_str("lim_max").unwrap(), StringConfig {
+            max_len: None,
             id: u4::with(3),
             delim: delim_from_str("~").unwrap(),
             limit: Limit::MAX,
@@ -633,10 +641,10 @@ fn custom_numeric_limits_select_canonical_wire_prefix_and_enforce_exact_bounds()
         whitespace: WhitespaceConfig::default(),
         strings,
         comments: CommentsConfig {
-            singleline: None,
-            doc_singleline: None,
-            multiline: Some(DelimPair::try_from_strs("/*", "*/").unwrap()),
-            doc_multiline: None,
+            singleline: Default::default(),
+            doc_singleline: Default::default(),
+            multiline: DelimPair::try_from_strs("/*", "*/").unwrap().into(),
+            doc_multiline: Default::default(),
         },
     };
     let hdr_len = 1 + 3 + 6; // [3, 'l', 'i', 'm', 1,0, 0,0, 0,0] = 10 bytes

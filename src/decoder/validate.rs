@@ -1,7 +1,8 @@
 //! Checks that decoded payloads respect the active lexical rules.
 
-use crate::config::{Config, StringConfig, WhitespaceConfig};
+use crate::config::{StringConfig, WhitespaceConfig};
 use crate::error::DecodeStreamError;
+use crate::sentinel::SentinelTable;
 
 /// Returns `true` if `text` contains any enabled line-ending sequence in `ws`.
 #[inline]
@@ -12,39 +13,16 @@ pub(super) fn has_enabled_newline(text: &str, ws: &WhitespaceConfig) -> bool {
         (ws.crlf && text.contains("\r\n"))
 }
 
-/// Returns `true` if `text` contains any enabled newline, string opening
-/// delimiter, or comment opening marker from `config` (none of which can ever
-/// appear inside a valid `Ident` or `Punct` token emitted by [`crate::Lexer`]).
-pub(super) fn contains_top_sentinel(text: &str, config: &Config) -> bool {
-    if has_enabled_newline(text, &config.whitespace) {
-        return true;
+/// Check markers wholly contained in a run. A fallback opener alone is legal.
+/// Both identifier and punctuation payloads have a one-byte length prefix.
+pub(super) fn contains_top_sentinel(text: &str, table: &SentinelTable) -> bool {
+    let mut chars = ['\0'; u8::MAX as usize];
+    let mut n = 0;
+    for ch in text.chars() {
+        chars[n] = ch;
+        n += 1;
     }
-    for (_, rule) in &config.strings {
-        if text.contains(rule.delim.as_str()) {
-            return true;
-        }
-    }
-    if let Some(s) = &config.comments.singleline &&
-        text.contains(s.as_str())
-    {
-        return true;
-    }
-    if let Some(s) = &config.comments.doc_singleline &&
-        text.contains(s.as_str())
-    {
-        return true;
-    }
-    if let Some(pair) = &config.comments.multiline &&
-        text.contains(pair.start.as_str())
-    {
-        return true;
-    }
-    if let Some(pair) = &config.comments.doc_multiline &&
-        text.contains(pair.start.as_str())
-    {
-        return true;
-    }
-    false
+    (0..n).any(|i| table.match_sentinel(&chars[i..n]).is_some())
 }
 
 /// Validates that `text` can be wrapped in `rule.delim` without violating
@@ -62,6 +40,12 @@ pub(super) fn validate_string_payload(
         });
     }
 
+    if rule.excess_char_offset(text).is_some() {
+        return Err(DecodeStreamError::InvalidTokenPayload {
+            tag,
+            reason: "exceeds the configured character limit",
+        });
+    }
     let delim = rule.delim.as_str();
     let esc = rule.escape.as_ref().map(|d| d.as_str());
 

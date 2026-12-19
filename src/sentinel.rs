@@ -5,15 +5,16 @@ use amplify::confined::{Confined, HeaplessVec, heapless};
 use amplify::num::u4;
 
 use crate::config::{
-    Config, Limit, StringConfig, MAX_RULE_NAME_LEN, MAX_SENTINEL_CHARS, MAX_STRING_RULES,
+    Config, Limit, StringConfig, MAX_COMMENT_RULES, MAX_RULE_NAME_LEN, MAX_SENTINEL_CHARS,
+    MAX_STRING_RULES,
 };
 use crate::error::ConfigError;
 use crate::header::AsciiName;
 use crate::token::Comment;
 
 /// Maximum number of top-level sentinels (`' '`, `'\t'`, up to 4 newlines, up to 16 string
-/// delimiters, and up to 4 comment opening markers = `26`).
-pub const MAX_TOP_SENTINELS: usize = 2 + 4 + MAX_STRING_RULES + 4;
+/// delimiters, and up to 16 comment opening markers = `38`).
+pub const MAX_TOP_SENTINELS: usize = 2 + 4 + MAX_STRING_RULES + 4 * MAX_COMMENT_RULES;
 
 /// Pre-decoded fixed-capacity Unicode scalar pattern (`1..=16` `char`s, `1..=64` UTF-8 bytes)
 /// used for zero-allocation lookahead matching.
@@ -166,9 +167,9 @@ pub struct SentinelTable {
     strings_by_id: [Option<u4>; MAX_STRING_RULES],
     string_delims: [Option<CharPattern>; MAX_STRING_RULES],
     string_escapes: [Option<CharPattern>; MAX_STRING_RULES],
-    multiline_end: Option<CharPattern>,
-    doc_multiline_end: Option<CharPattern>,
-    lookahead_chars: u8,
+    comment_ends: [Option<CharPattern>; 4 * MAX_COMMENT_RULES],
+    fallback: [Option<(usize, bool)>; MAX_STRING_RULES],
+    lookahead_chars: usize,
 }
 
 impl SentinelTable {
@@ -233,9 +234,13 @@ impl SentinelTable {
         let mut string_delims: [Option<CharPattern>; MAX_STRING_RULES] = [None; MAX_STRING_RULES];
         let mut string_escapes: [Option<CharPattern>; MAX_STRING_RULES] = [None; MAX_STRING_RULES];
 
+        let mut fallback = [None; MAX_STRING_RULES];
         for (idx, (_name, rule)) in config.strings.as_slice().iter().enumerate() {
             // Rust callers can supply BITS_24, which exceeds the token buffer.
             Limit::try_from_u32(rule.limit.as_u32())?;
+            if let Some(bound) = rule.max_len {
+                bound.validate()?;
+            }
             let slot = rule.id.to_u8() as usize;
             if strings_by_id[slot].is_some() {
                 return Err(ConfigError::DuplicateStringId { id: rule.id });
@@ -254,6 +259,15 @@ impl SentinelTable {
                 }
                 string_escapes[slot] = Some(esc_pat);
             }
+            if let Some(bound) = rule.max_len.filter(|bound| !bound.error) {
+                fallback[slot] = Some((bound.chars, rule.multiline));
+                // Each logical character may include an entire escape prefix.
+                // At the closing position a longer escape can still win.
+                let esc = string_escapes[slot].as_ref().map_or(0, CharPattern::char_len);
+                let delim = delim_pat.char_len();
+                let probe = delim + bound.chars * (esc + 1) + delim.max(esc).max(2);
+                max_chars = max_chars.max(probe);
+            }
             string_delims[slot] = Some(delim_pat);
             push_top(
                 delim_pat,
@@ -265,51 +279,17 @@ impl SentinelTable {
             )?;
         }
 
-        // Comment sentinels.
-        if let Some(single) = &config.comments.singleline {
-            let pat = CharPattern::try_from_str(single.as_str())?;
-            push_top(pat, SentinelKind::Comment(Comment::SingleLine), &mut max_chars)?;
-        }
-        if let Some(doc_single) = &config.comments.doc_singleline {
-            let pat = CharPattern::try_from_str(doc_single.as_str())?;
-            push_top(
-                pat,
-                SentinelKind::Comment(Comment::DocSingleLine),
-                &mut max_chars,
-            )?;
-        }
-
-        let multiline_end = if let Some(pair) = &config.comments.multiline {
-            let start_pat = CharPattern::try_from_str(pair.start.as_str())?;
-            let end_pat = CharPattern::try_from_str(pair.end.as_str())?;
-            if end_pat.char_len() > max_chars {
-                max_chars = end_pat.char_len();
+        // Preserve the original list index when sorting overlapping openers.
+        let mut comment_ends = [None; 4 * MAX_COMMENT_RULES];
+        for (comment, start, end) in config.comments.iter() {
+            let start = CharPattern::try_from_str(start)?;
+            push_top(start, SentinelKind::Comment(comment), &mut max_chars)?;
+            if let Some(end) = end {
+                let end = CharPattern::try_from_str(end)?;
+                max_chars = max_chars.max(end.char_len());
+                comment_ends[comment.subtype_nibble() as usize] = Some(end);
             }
-            push_top(
-                start_pat,
-                SentinelKind::Comment(Comment::MultiLine),
-                &mut max_chars,
-            )?;
-            Some(end_pat)
-        } else {
-            None
-        };
-
-        let doc_multiline_end = if let Some(pair) = &config.comments.doc_multiline {
-            let start_pat = CharPattern::try_from_str(pair.start.as_str())?;
-            let end_pat = CharPattern::try_from_str(pair.end.as_str())?;
-            if end_pat.char_len() > max_chars {
-                max_chars = end_pat.char_len();
-            }
-            push_top(
-                start_pat,
-                SentinelKind::Comment(Comment::DocMultiLine),
-                &mut max_chars,
-            )?;
-            Some(end_pat)
-        } else {
-            None
-        };
+        }
 
         // Sort top-level sentinels and newline patterns longest-first so prefix overlaps
         // (`"""` vs `"`, `---` vs `--`, `{--` vs `{-`, `\n\r` vs `\n`) resolve deterministically.
@@ -330,16 +310,16 @@ impl SentinelTable {
             strings_by_id,
             string_delims,
             string_escapes,
-            multiline_end,
-            doc_multiline_end,
-            lookahead_chars: max_chars as u8,
+            comment_ends,
+            fallback,
+            lookahead_chars: max_chars,
         })
     }
 
-    /// Returns the required lookahead window `N` in Unicode scalar values (`1..=16`).
+    /// Returns the required lookahead window `N` in Unicode scalars, including fallback probes.
     #[inline]
     pub const fn lookahead_chars(&self) -> usize {
-        self.lookahead_chars as usize
+        self.lookahead_chars
     }
 
     /// Returns the `u4` rule-ID -> `Config::strings` sorted-slice index map (`[Option<u4>; 16]`).
@@ -378,7 +358,55 @@ impl SentinelTable {
         self.sentinels
             .as_slice()
             .iter()
-            .find(|sentinel| sentinel.matches_prefix(window))
+            .find(|sentinel| {
+                if !sentinel.matches_prefix(window) {
+                    return false;
+                }
+                if let SentinelKind::String { ty, .. } = sentinel.kind() &&
+                    let Some((max, multiline)) = self.fallback[ty.to_u8() as usize]
+                {
+                    return self.closes_within(ty, &window[sentinel.char_len()..], max, multiline);
+                }
+                true
+            })
+    }
+
+    /// Decide before consuming the opener. Failed probes leave the input available
+    /// for shorter sentinels or the surrounding punctuation/identifier run.
+    fn closes_within(&self, ty: u4, mut rest: &[char], mut left: usize, multiline: bool) -> bool {
+        let delim = self.string_delim(ty).unwrap();
+        while !rest.is_empty() {
+            if let Some(esc) = self.match_escape(ty, rest) {
+                rest = &rest[esc.char_len()..];
+                if rest.is_empty() || (!multiline && self.match_newline(rest).is_some()) {
+                    return false;
+                }
+            } else if delim.matches_prefix(rest) {
+                return true;
+            } else if let Some(nl) = self.match_newline(rest) {
+                if !multiline || nl.char_len() > left {
+                    return false;
+                }
+                left -= nl.char_len();
+                rest = &rest[nl.char_len()..];
+                continue;
+            }
+            if left == 0 {
+                return false;
+            }
+            left -= 1;
+            rest = &rest[1..];
+        }
+        false
+    }
+
+    /// When both an escape and a closing delimiter match, the longer one wins.
+    pub(crate) fn match_escape(&self, ty: u4, window: &[char]) -> Option<&CharPattern> {
+        let esc = self.string_escape(ty)?;
+        let delim = self.string_delim(ty)?;
+        (esc.matches_prefix(window) &&
+            (esc.char_len() >= delim.char_len() || !delim.matches_prefix(window)))
+            .then_some(esc)
     }
 
     /// Matches `window` against the longest enabled line-ending sequence, if any.
@@ -405,11 +433,7 @@ impl SentinelTable {
     /// Returns the precompiled closing delimiter pattern for a multi-line comment subtype.
     #[inline]
     pub const fn comment_end(&self, kind: Comment) -> Option<&CharPattern> {
-        match kind {
-            Comment::MultiLine => self.multiline_end.as_ref(),
-            Comment::DocMultiLine => self.doc_multiline_end.as_ref(),
-            Comment::SingleLine | Comment::DocSingleLine => None,
-        }
+        self.comment_ends[kind.subtype_nibble() as usize].as_ref()
     }
 }
 
@@ -557,6 +581,7 @@ mod tests {
             .insert(
                 AsciiName::try_from_str("crab").unwrap(),
                 StringConfig {
+                    max_len: None,
                     id: u4::with(5),
                     delim: delim_from_str(sixteen_crabs).unwrap(),
                     limit: Limit::try_from_u32(1024).unwrap(),
@@ -574,10 +599,10 @@ mod tests {
             whitespace: WhitespaceConfig::default(),
             strings,
             comments: CommentsConfig {
-                singleline: Some(delim_from_str("//").unwrap()),
-                doc_singleline: Some(delim_from_str("///").unwrap()),
-                multiline: Some(DelimPair::try_from_strs("/*", "*/").unwrap()),
-                doc_multiline: Some(DelimPair::try_from_strs("/**", "*/").unwrap()),
+                singleline: delim_from_str("//").unwrap().into(),
+                doc_singleline: delim_from_str("///").unwrap().into(),
+                multiline: DelimPair::try_from_strs("/*", "*/").unwrap().into(),
+                doc_multiline: DelimPair::try_from_strs("/**", "*/").unwrap().into(),
             },
         };
         let table = SentinelTable::compile(&cfg).unwrap();
@@ -597,6 +622,7 @@ mod tests {
             .insert(
                 AsciiName::try_from_str("extra").unwrap(),
                 StringConfig {
+                    max_len: None,
                     id: u4::with(1), // collides with `double`
                     delim: delim_from_str("~").unwrap(),
                     limit: Limit::BITS_8,
@@ -618,6 +644,7 @@ mod tests {
             .insert(
                 AsciiName::try_from_str("extra").unwrap(),
                 StringConfig {
+                    max_len: None,
                     id: u4::with(9),
                     delim: delim_from_str("'").unwrap(), // collides with `single`
                     limit: Limit::BITS_8,
@@ -639,6 +666,7 @@ mod tests {
             .insert(
                 AsciiName::try_from_str("extra").unwrap(),
                 StringConfig {
+                    max_len: None,
                     id: u4::with(9),
                     delim: delim_from_str("--").unwrap(), // collides with singleline comment
                     limit: Limit::BITS_8,
@@ -660,6 +688,7 @@ mod tests {
             .insert(
                 AsciiName::try_from_str("sql").unwrap(),
                 StringConfig {
+                    max_len: None,
                     id: u4::with(9),
                     delim: delim_from_str("$").unwrap(),
                     limit: Limit::BITS_8,
@@ -676,7 +705,7 @@ mod tests {
 
         // 5. Comment start marker colliding with whitespace (" ")
         let mut ws_collide = build_parseltongue_config();
-        ws_collide.comments.singleline = Some(delim_from_str(" ").unwrap());
+        ws_collide.comments.singleline = delim_from_str(" ").unwrap().into();
         assert_eq!(
             SentinelTable::compile(&ws_collide),
             Err(ConfigError::DuplicateSentinel)
@@ -687,7 +716,7 @@ mod tests {
         let seventeen = "-----------------";
         assert_eq!(seventeen.len(), 17);
         let mut too_long = build_parseltongue_config();
-        too_long.comments.doc_singleline = Some(delim_from_str(seventeen).unwrap());
+        too_long.comments.doc_singleline = delim_from_str(seventeen).unwrap().into();
         assert_eq!(
             SentinelTable::compile(&too_long),
             Err(ConfigError::SentinelTooLong {
@@ -699,7 +728,7 @@ mod tests {
         // Also check oversize multiline closing marker
         let mut end_too_long = build_parseltongue_config();
         end_too_long.comments.multiline =
-            Some(DelimPair::try_from_strs("{-", seventeen).unwrap());
+            DelimPair::try_from_strs("{-", seventeen).unwrap().into();
         assert_eq!(
             SentinelTable::compile(&end_too_long),
             Err(ConfigError::SentinelTooLong {

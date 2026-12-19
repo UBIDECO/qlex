@@ -71,6 +71,13 @@ pub enum ConfigError {
     /// invalid string limit in configuration: {0}
     #[from]
     InvalidLimit(LimitError),
+    /// max_len.chars must be in 1..={max} (got {chars})
+    InvalidMaxLen {
+        /// Requested character bound.
+        chars: usize,
+        /// Largest supported bound for the chosen error behavior.
+        max: usize,
+    },
     /// configuration confinement error: {0}
     #[from]
     Confinement(confined::Error),
@@ -123,6 +130,13 @@ pub enum LexError {
     ConsecutiveSameToken {
         /// Repeated 1-byte `(type, subtype)` wire tag.
         tag: u8,
+    },
+    /// A string exceeded its logical character limit.
+    StringTooLong {
+        /// String rule identifier.
+        ty: u4,
+        /// Maximum logical character count.
+        max: usize,
     },
     /// A string literal has no closing delimiter.
     UnterminatedString {

@@ -53,7 +53,7 @@ fn toml_integer_limits_optional_sections_and_rejections() {
     assert_eq!(cfg.strings.get("tiny").unwrap().delim.as_str(), "\"");
     assert_eq!(cfg.strings.get("tiny").unwrap().limit.as_u32(), 100);
     assert_eq!(cfg.strings.get("huge").unwrap().limit, Limit::MAX);
-    assert_eq!(cfg.comments.singleline, None);
+    assert!(cfg.comments.singleline.is_empty());
 
     // Re-serialize Config with None option fields (verifies
     // skip_serializing_if = Option::is_none)
@@ -199,5 +199,50 @@ fn toml_header_fields_roundtrip_and_reject_invalid() {
            version = { major = 1, minor = 0, patch = 0, extra = 1 }"#,
     ] {
         assert!(toml::from_str::<HeaderDoc>(bad_toml).is_err());
+    }
+}
+
+#[test]
+fn rust_example_preserves_limits_and_marker_order() {
+    let cfg: Config = toml::from_str(include_str!("../../../example/rust.toml")).unwrap();
+    cfg.validate().unwrap();
+    assert_eq!(
+        cfg.strings.get("single").unwrap().max_len,
+        Some(crate::MaxLen {
+            chars: 1,
+            error: false,
+        })
+    );
+    assert_eq!(cfg.comments.doc_singleline[0].as_str(), "///");
+    assert_eq!(cfg.comments.doc_singleline[1].as_str(), "//!");
+    assert_eq!(cfg.comments.doc_multiline[1].start.as_str(), "/*!");
+    assert_eq!(cfg.comments.doc_multiline[1].end.as_str(), "*/");
+    let encoded = toml::to_string(&cfg).unwrap();
+    assert!(encoded.contains("singleline = \"//\""));
+    assert_eq!(toml::from_str::<Config>(&encoded).unwrap(), cfg);
+}
+
+#[test]
+fn reject_malformed_alternatives_and_character_limits() {
+    for invalid in [
+        "singleline = []",
+        "doc-singleline = ['//', '']",
+        "singleline = ['a', 'b', 'c', 'd', 'e']",
+        "multiline = []",
+        "multiline = [['/*', '*/']]",
+        "doc-multiline = [{ start = '/*' }]",
+        "multiline = [{ start = '/*', end = '*/', extra = 1 }]",
+        "doc-singleline = [{ start = '/*', end = '*/' }]",
+        "doc-multiline = ['/*', '*/']",
+    ] {
+        assert!(toml::from_str::<crate::CommentsConfig>(invalid).is_err(), "{invalid}");
+    }
+    let mut cfg = build_parseltongue_config();
+    cfg.comments = toml::from_str("singleline = ['//', '///']\ndoc-singleline = '///'").unwrap();
+    assert_eq!(cfg.validate(), Err(crate::ConfigError::DuplicateSentinel));
+    let limit: crate::MaxLen = toml::from_str("chars = 1").unwrap();
+    assert!(limit.error);
+    for invalid in ["error = false", "chars = -1", "chars = 1\nunknown = 2"] {
+        assert!(toml::from_str::<crate::MaxLen>(invalid).is_err());
     }
 }

@@ -282,3 +282,15 @@ fn interrupted_reads_retry_and_fatal_errors_stop_after_prior_diagnostics() {
         );
     });
 }
+
+#[test]
+fn strict_character_errors_point_to_the_first_excess_scalar_and_recover() {
+    let lexer = Lexer::new(super::limits::limited(1, true)).unwrap();
+    let err = LexError::StringTooLong { ty: u4::with(0), max: 1 };
+    with_token_buf(|buf| {
+        check(&lexer, "'λabc' '\\nx'".as_bytes(), buf, &[
+            at(err.clone(), (3, 1, 3), (4, 1, 4)),
+            at(err, (11, 1, 11), (12, 1, 12)),
+        ]);
+    });
+}

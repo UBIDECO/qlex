@@ -9,15 +9,15 @@ use strict_encoding::{DecodeError, ReadRaw, StrictDecode, StrictEncode, WriteRaw
 /// Lexical token wire descriptor.
 ///
 /// Every `(type, subtype)` pair is packed into a single 1-byte wire tag whose high nibble
-/// (`bits 7..4`) identifies the 1-based [`Token`] variant (`1..=5`) and whose low nibble
-/// (`bits 3..0`) identifies the 1-based [`Comment`] / [`Whitespace`] subtype or the 0-based `u4`
+/// (`bits 7..4`) identifies the [`Token`] variant (`1..=5`) and whose low nibble
+/// (`bits 3..0`) identifies the [`Comment`] / [`Whitespace`] subtype or the 0-based `u4`
 /// [`Token::String`] rule identifier (`0..=15`):
 ///
 /// - [`Token::Ident`] -> `0x10` (followed in a `.qlex` stream by a `u8`-length-prefixed UTF-8
 ///   payload of `1..=U8MAX` bytes).
 /// - [`Token::Punct`] -> `0x20` (followed in a `.qlex` stream by a `u8`-length-prefixed UTF-8
 ///   payload of `1..=32` Unicode chars, `<= 128` bytes).
-/// - [`Token::Comment`] -> `0x31..=0x34` (followed in a `.qlex` stream by a `u24` LE
+/// - [`Token::Comment`] -> `0x30..=0x3F` (followed in a `.qlex` stream by a `u24` LE
 ///   length-prefixed UTF-8 payload of `0..=MAX_TOKEN_LEN` bytes).
 /// - [`Token::Whitespace`] -> `[0x41..=0x43, n]` (`2` bytes total, where `n` is in `1..=255`).
 /// - [`Token::String`] -> `0x50..=0x5F` (`0x50 | ty.to_u8()`, followed in a `.qlex` stream by a
@@ -51,7 +51,7 @@ impl Token {
     pub const TAG_IDENT: u8 = 0x10;
     /// High-nibble wire tag for [`Token::Punct`] (`0x20`).
     pub const TAG_PUNCT: u8 = 0x20;
-    /// High-nibble wire tag base for [`Token::Comment`] (`0x30`, combined as `0x31..=0x34`).
+    /// High-nibble wire tag base for [`Token::Comment`] (`0x30`, combined as `0x30..=0x3F`).
     pub const TAG_COMMENT: u8 = 0x30;
     /// High-nibble wire tag base for [`Token::Whitespace`] (`0x40`, combined as `0x41..=0x43`).
     pub const TAG_WHITESPACE: u8 = 0x40;
@@ -63,7 +63,7 @@ impl Token {
     /// Maximum UTF-8 byte length of a [`Token::Punct`] run (`32 * 4 = 128`).
     pub const MAX_PUNCT_BYTES: usize = 128;
 
-    /// Returns the 1-byte `(type, subtype)` wire tag (`0x10`, `0x20`, `0x31..=0x34`,
+    /// Returns the 1-byte `(type, subtype)` wire tag (`0x10`, `0x20`, `0x30..=0x3F`,
     /// `0x41..=0x43`, `0x50..=0x5F`).
     #[inline]
     pub const fn tag_byte(&self) -> u8 {
@@ -77,42 +77,73 @@ impl Token {
     }
 }
 
-/// Comment token subtype; max comment payload byte length is restricted to [`crate::MAX_TOKEN_LEN`]
-/// (`1 << 20` bytes).
+/// Logical comment classification, independent of the configured marker.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, Display)]
 #[repr(u8)]
-pub enum Comment {
-    /// Single-line regular comment (low nibble `1`, token wire tag `0x31`).
+pub enum CommentKind {
+    /// Single-line regular comment.
     #[display("single-line")]
     SingleLine = 1,
-    /// Multi-line regular comment (low nibble `2`, token wire tag `0x32`).
+    /// Multi-line regular comment.
     #[display("multi-line")]
     MultiLine = 2,
-    /// Single-line documentation comment (low nibble `3`, token wire tag `0x33`).
+    /// Single-line documentation comment.
     #[display("doc-single-line")]
     DocSingleLine = 3,
-    /// Multi-line documentation comment (low nibble `4`, token wire tag `0x34`).
+    /// Multi-line documentation comment.
     #[display("doc-multi-line")]
     DocMultiLine = 4,
 }
 
+/// Comment subtype with an ordered marker index in 0..=3.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, Display)]
+#[display("{kind}")]
+pub struct Comment {
+    kind: CommentKind,
+    index: u8,
+}
+
+#[allow(non_upper_case_globals)]
 impl Comment {
-    /// Returns the 1-based 4-bit subtype nibble (`1..=4`).
-    #[inline]
-    pub const fn subtype_nibble(self) -> u8 {
-        self as u8
+    /// First regular line marker.
+    pub const SingleLine: Self = Self { kind: CommentKind::SingleLine, index: 0 };
+    /// First regular block marker.
+    pub const MultiLine: Self = Self { kind: CommentKind::MultiLine, index: 0 };
+    /// First documentation line marker.
+    pub const DocSingleLine: Self = Self { kind: CommentKind::DocSingleLine, index: 0 };
+    /// First documentation block marker.
+    pub const DocMultiLine: Self = Self { kind: CommentKind::DocMultiLine, index: 0 };
+
+    /// Select an alternative by its zero-based configuration index.
+    pub const fn new(kind: CommentKind, index: usize) -> Option<Self> {
+        if index >= crate::MAX_COMMENT_RULES {
+            return None;
+        }
+        Some(Self { kind, index: index as u8 })
     }
 
-    /// Converts a 1-based 4-bit subtype nibble (`1..=4`) into [`Comment`].
-    #[inline]
+    /// The logical comment classification.
+    pub const fn kind(self) -> CommentKind { self.kind }
+
+    /// The zero-based position of this marker in its configuration list.
+    pub const fn index(self) -> usize { self.index as usize }
+
+    /// Keep the original subtypes 1 through 4 for the first marker of each kind.
+    pub const fn subtype_nibble(self) -> u8 { (self.kind as u8 + 4 * self.index) & 0xf }
+
+    /// Decode a comment subtype, including zero for the fourth doc block marker.
     pub const fn from_subtype_nibble(nibble: u8) -> Option<Self> {
-        match nibble {
-            1 => Some(Self::SingleLine),
-            2 => Some(Self::MultiLine),
-            3 => Some(Self::DocSingleLine),
-            4 => Some(Self::DocMultiLine),
-            _ => None,
+        if nibble > 15 {
+            return None;
         }
+        let slot = nibble.wrapping_sub(1) & 0xf;
+        let kind = match slot % 4 {
+            0 => CommentKind::SingleLine,
+            1 => CommentKind::MultiLine,
+            2 => CommentKind::DocSingleLine,
+            _ => CommentKind::DocMultiLine,
+        };
+        Some(Self { kind, index: slot / 4 })
     }
 }
 
@@ -226,10 +257,7 @@ impl StrictDecode for Token {
         match tag {
             0x10 => Ok(Self::Ident),
             0x20 => Ok(Self::Punct),
-            0x31 => Ok(Self::Comment(Comment::SingleLine)),
-            0x32 => Ok(Self::Comment(Comment::MultiLine)),
-            0x33 => Ok(Self::Comment(Comment::DocSingleLine)),
-            0x34 => Ok(Self::Comment(Comment::DocMultiLine)),
+            0x30..=0x3f => Ok(Self::Comment(Comment::from_subtype_nibble(tag & 0xf).unwrap())),
             0x41..=0x43 => {
                 let count = NonZeroU8::strict_decode(reader)?.get();
                 let ws = match tag {
@@ -297,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn tag_bytes_are_unique_across_all_25_subtypes() {
+    fn tag_bytes_are_unique_across_all_subtypes() {
         let mut seen = [false; 256];
         let mut count = 0usize;
 
@@ -324,7 +352,15 @@ mod tests {
             seen[tag] = true;
             count += 1;
         }
-        assert_eq!(count, 25);
+        for nibble in (5..=15).chain([0]) {
+            let comment = Comment::from_subtype_nibble(nibble).unwrap();
+            let tag = 0x30 | nibble;
+            assert!(!seen[tag as usize]);
+            assert_token_wire(Token::Comment(comment), &[tag]);
+            seen[tag as usize] = true;
+            count += 1;
+        }
+        assert_eq!(count, 37);
     }
 
     #[test]
@@ -332,7 +368,7 @@ mod tests {
         for byte in 0u8..=255 {
             let is_valid = matches!(
                 byte,
-                0x10 | 0x20 | 0x31..=0x34 | 0x41..=0x43 | 0x50..=0x5F
+                0x10 | 0x20 | 0x30..=0x3F | 0x41..=0x43 | 0x50..=0x5F
             );
             if is_valid {
                 let sample: &[u8] = if (0x41..=0x43).contains(&byte) {
@@ -393,7 +429,7 @@ mod tests {
             assert_eq!(Comment::strict_decode(&mut reader).unwrap(), c);
             assert!(reader.into_cursor().is_eof());
         }
-        for bad in [0u8, 5, 0x31, 0xFF] {
+        for bad in [16u8, 17, 0x31, 0xFF] {
             let mut reader = StrictReader::in_memory::<2>([bad]);
             assert_eq!(
                 Comment::strict_decode(&mut reader),

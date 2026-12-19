@@ -23,10 +23,10 @@ use strict_encoding::{ReadRaw, StrictDecode, StrictReader};
 use self::stream::{flush_retry_interrupted, probe_exhausted_eof, probe_next_tag_byte, read_token};
 use self::validate::{contains_top_sentinel, has_enabled_newline, validate_string_payload};
 use crate::MAX_TOKEN_LEN;
-use crate::config::{Config, MAX_STRING_RULES};
+use crate::config::Config;
 use crate::error::{ConfigError, DecodeStreamError};
 use crate::header::QlexHeader;
-use crate::sentinel::compile_string_index;
+use crate::sentinel::SentinelTable;
 use crate::token::{Comment, Token, Whitespace};
 use crate::unicode::{is_ident_char, is_punct_char};
 
@@ -48,10 +48,9 @@ const CR_255: [u8; U8MAX] = [b'\r'; U8MAX];
 pub struct Decoder {
     /// Validated language configuration owned by this decoder.
     config: Config,
-    /// Precompiled `u4` string rule ID -> `Config::strings` sorted-slice index
-    /// lookup table.
+    /// The same marker and fallback matching used by the lexer.
     #[getter(skip)]
-    strings_by_id: [Option<u4>; MAX_STRING_RULES],
+    sentinels: SentinelTable,
 }
 
 impl Decoder {
@@ -59,11 +58,8 @@ impl Decoder {
     /// [`Decoder`] owning `config` by value.
     #[inline]
     pub fn new(config: Config) -> Result<Self, ConfigError> {
-        let strings_by_id = compile_string_index(&config)?;
-        Ok(Self {
-            config,
-            strings_by_id,
-        })
+        let sentinels = SentinelTable::compile(&config)?;
+        Ok(Self { config, sentinels })
     }
 
     /// Consumes this [`Decoder`] and returns the owned [`Config`].
@@ -223,7 +219,7 @@ impl Decoder {
                 });
             }
         }
-        if contains_top_sentinel(text, &self.config) {
+        if contains_top_sentinel(text, &self.sentinels) {
             return Err(DecodeStreamError::InvalidTokenPayload {
                 tag,
                 reason: "contains a delimiter, comment marker or line break",
@@ -269,7 +265,7 @@ impl Decoder {
                 max: Token::MAX_PUNCT_CHARS,
             });
         }
-        if contains_top_sentinel(text, &self.config) {
+        if contains_top_sentinel(text, &self.sentinels) {
             return Err(DecodeStreamError::InvalidTokenPayload {
                 tag,
                 reason: "contains a delimiter, comment marker or line break",
@@ -288,65 +284,27 @@ impl Decoder {
         writer: &mut LargeWriter<W>,
         buf: &mut [u8; MAX_TOKEN_LEN],
     ) -> Result<(), DecodeStreamError> {
-        match kind {
-            Comment::SingleLine => {
-                let Some(prefix) = self.config.comments.singleline.as_ref() else {
-                    return Err(DecodeStreamError::UnconfiguredComment { kind });
-                };
-                let text = read_utf8_comment_payload(reader, buf)?;
-                if has_enabled_newline(text, &self.config.whitespace) {
-                    return Err(DecodeStreamError::InvalidTokenPayload {
-                        tag,
-                        reason: "contains a line break",
-                    });
-                }
-                writer.write_all(prefix.as_bytes())?;
-                writer.write_all(text.as_bytes())?;
+        let Some((start, end)) = self.config.comments.markers(kind) else {
+            return Err(DecodeStreamError::UnconfiguredComment { kind });
+        };
+        let text = read_utf8_comment_payload(reader, buf)?;
+        if let Some(end) = end {
+            if text.contains(end) {
+                return Err(DecodeStreamError::InvalidTokenPayload {
+                    tag,
+                    reason: "contains the closing delimiter",
+                });
             }
-            Comment::DocSingleLine => {
-                let Some(prefix) = self.config.comments.doc_singleline.as_ref() else {
-                    return Err(DecodeStreamError::UnconfiguredComment { kind });
-                };
-                let text = read_utf8_comment_payload(reader, buf)?;
-                if has_enabled_newline(text, &self.config.whitespace) {
-                    return Err(DecodeStreamError::InvalidTokenPayload {
-                        tag,
-                        reason: "contains a line break",
-                    });
-                }
-                writer.write_all(prefix.as_bytes())?;
-                writer.write_all(text.as_bytes())?;
-            }
-            Comment::MultiLine => {
-                let Some(pair) = self.config.comments.multiline.as_ref() else {
-                    return Err(DecodeStreamError::UnconfiguredComment { kind });
-                };
-                let text = read_utf8_comment_payload(reader, buf)?;
-                if text.contains(pair.end.as_str()) {
-                    return Err(DecodeStreamError::InvalidTokenPayload {
-                        tag,
-                        reason: "contains the closing delimiter",
-                    });
-                }
-                writer.write_all(pair.start.as_bytes())?;
-                writer.write_all(text.as_bytes())?;
-                writer.write_all(pair.end.as_bytes())?;
-            }
-            Comment::DocMultiLine => {
-                let Some(pair) = self.config.comments.doc_multiline.as_ref() else {
-                    return Err(DecodeStreamError::UnconfiguredComment { kind });
-                };
-                let text = read_utf8_comment_payload(reader, buf)?;
-                if text.contains(pair.end.as_str()) {
-                    return Err(DecodeStreamError::InvalidTokenPayload {
-                        tag,
-                        reason: "contains the closing delimiter",
-                    });
-                }
-                writer.write_all(pair.start.as_bytes())?;
-                writer.write_all(text.as_bytes())?;
-                writer.write_all(pair.end.as_bytes())?;
-            }
+        } else if has_enabled_newline(text, &self.config.whitespace) {
+            return Err(DecodeStreamError::InvalidTokenPayload {
+                tag,
+                reason: "contains a line break",
+            });
+        }
+        writer.write_all(start.as_bytes())?;
+        writer.write_all(text.as_bytes())?;
+        if let Some(end) = end {
+            writer.write_all(end.as_bytes())?;
         }
         Ok(())
     }
@@ -359,15 +317,9 @@ impl Decoder {
         writer: &mut LargeWriter<W>,
         buf: &mut [u8; MAX_TOKEN_LEN],
     ) -> Result<(), DecodeStreamError> {
-        let Some(rule_index) = self.strings_by_id[ty.to_u8() as usize] else {
+        let Some((_, rule)) = self.sentinels.rule_for_id(&self.config, ty) else {
             return Err(DecodeStreamError::UnknownStringType { ty });
         };
-        let rule = &self
-            .config
-            .strings
-            .get_index(rule_index.to_u8() as usize)
-            .unwrap_or_else(|| unreachable!())
-            .1;
 
         let len = match rule.limit.len_prefix_bytes() {
             1 => reader.read_raw_len::<U8MAX>()?,

@@ -92,7 +92,7 @@ pub fn make_lexer() -> Result<Lexer, ConfigError> {
         whitespace: Default::default(),
         strings: Default::default(),
         comments: CommentsConfig {
-            singleline: Some(delim_from_str("#")?),
+            singleline: delim_from_str("#")?.into(),
             ..Default::default()
         },
     })
@@ -113,6 +113,12 @@ If `encode` returns `Ok(n)`, pass `&output[..n as usize]` to
 `Decoder::decode`. Unused trailing capacity would be
 interpreted as more records. The [fixed-buffer integration test](../tests/parseltongue_roundtrip.rs)
 shows both directions over `amplify::io::Cursor`.
+
+Each `CommentsConfig` field is a `CommentRules` list. Use `Default::default()`
+for no markers, `.into()` on one marker, and `push` to add up to four markers
+in wire order. `Comment::new(kind, index)` selects a zero-based alternative.
+When constructing a `StringConfig`, use `max_len: None` for byte limits alone
+or `Some(MaxLen { chars: 1, error: false })` for short-literal matching.
 
 ## Ownership and stream boundaries
 

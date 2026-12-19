@@ -221,6 +221,7 @@ fn programmatic_no_alloc_config_and_string_rules_invariants() {
     let mut copy = cfg.strings.clone();
     let prev = copy
         .insert(AsciiName::try_from_str("single").unwrap(), StringConfig {
+            max_len: None,
             id: u4::with(0),
             delim: delim_from_str("'").unwrap(),
             limit: Limit::try_from_u32(512).unwrap(),
@@ -239,6 +240,7 @@ fn programmatic_no_alloc_config_and_string_rules_invariants() {
     for i in 0u8..16 {
         let name_bytes = [b'r', b'0' + (i / 10), b'0' + (i % 10)];
         full.insert(AsciiName::try_from_bytes(&name_bytes).unwrap(), StringConfig {
+            max_len: None,
             id: u4::with(i),
             delim: delim_from_str("'").unwrap(),
             limit: Limit::BITS_8,
@@ -251,6 +253,7 @@ fn programmatic_no_alloc_config_and_string_rules_invariants() {
     assert_eq!(full.len(), MAX_STRING_RULES);
     assert_eq!(
         full.insert(AsciiName::try_from_str("r99").unwrap(), StringConfig {
+            max_len: None,
             id: u4::with(0),
             delim: delim_from_str("\"").unwrap(),
             limit: Limit::BITS_8,

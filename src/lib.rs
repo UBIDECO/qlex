@@ -40,21 +40,22 @@ mod serde_impl;
 mod test_support;
 
 pub use config::{
-    CommentsConfig, Config, Delim, DelimPair, Limit, MAX_RULE_NAME_LEN, MAX_SENTINEL_BYTES,
-    MAX_SENTINEL_CHARS, MAX_STRING_RULES, StringConfig, StringRules, TabConfig, WhitespaceConfig,
+    CommentRules, CommentsConfig, Config, Delim, DelimPair, Limit, MAX_COMMENT_RULES,
+    MAX_FALLBACK_CHARS, MAX_RULE_NAME_LEN, MAX_SENTINEL_BYTES, MAX_SENTINEL_CHARS,
+    MAX_STRING_RULES, MaxLen, StringConfig, StringRules, TabConfig, WhitespaceConfig,
     delim_from_str,
 };
 pub use decoder::Decoder;
 pub use error::{
-    AsciiNameError, ConfigError, DecodeStreamError, LexDiagnostic, LexError, LexFailure, LimitError,
-    SourcePosition, SourceSpan,
+    AsciiNameError, ConfigError, DecodeStreamError, LexDiagnostic, LexError, LexFailure,
+    LimitError, SourcePosition, SourceSpan,
 };
 pub use header::{AsciiGraphic, AsciiName, LangName, QlexHeader, Version};
 pub use lexer::Lexer;
 pub use sentinel::{
     CharPattern, MAX_TOP_SENTINELS, Sentinel, SentinelKind, SentinelTable, compile_string_index,
 };
-pub use token::{Comment, Token, Whitespace};
+pub use token::{Comment, CommentKind, Token, Whitespace};
 pub use unicode::{
     CharClass, UNICODE_VERSION, Utf8StreamReader, classify_char, is_ident_char, is_punct_char,
     utf8_char_width,

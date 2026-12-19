@@ -18,6 +18,7 @@ pub(crate) fn build_parseltongue_config() -> Config {
 
     strings
         .insert(AsciiName::try_from_str("single").unwrap(), StringConfig {
+            max_len: None,
             id: u4::with(0),
             delim: delim_from_str("'").unwrap(),
             limit: Limit::BITS_8,
@@ -28,6 +29,7 @@ pub(crate) fn build_parseltongue_config() -> Config {
         .unwrap();
     strings
         .insert(AsciiName::try_from_str("double").unwrap(), StringConfig {
+            max_len: None,
             id: u4::with(1),
             delim: delim_from_str("\"").unwrap(),
             limit: Limit::BITS_16,
@@ -38,6 +40,7 @@ pub(crate) fn build_parseltongue_config() -> Config {
         .unwrap();
     strings
         .insert(AsciiName::try_from_str("tripple").unwrap(), StringConfig {
+            max_len: None,
             id: u4::with(2),
             delim: delim_from_str("\"\"\"").unwrap(),
             limit: Limit::BITS_20,
@@ -48,6 +51,7 @@ pub(crate) fn build_parseltongue_config() -> Config {
         .unwrap();
     strings
         .insert(AsciiName::try_from_str("backtick").unwrap(), StringConfig {
+            max_len: None,
             id: u4::with(3),
             delim: delim_from_str("`").unwrap(),
             limit: Limit::BITS_8,
@@ -69,10 +73,10 @@ pub(crate) fn build_parseltongue_config() -> Config {
         },
         strings,
         comments: CommentsConfig {
-            singleline: Some(delim_from_str("--").unwrap()),
-            doc_singleline: Some(delim_from_str("---").unwrap()),
-            multiline: Some(DelimPair::try_from_strs("{-", "-}").unwrap()),
-            doc_multiline: Some(DelimPair::try_from_strs("{--", "--}").unwrap()),
+            singleline: delim_from_str("--").unwrap().into(),
+            doc_singleline: delim_from_str("---").unwrap().into(),
+            multiline: DelimPair::try_from_strs("{-", "-}").unwrap().into(),
+            doc_multiline: DelimPair::try_from_strs("{--", "--}").unwrap().into(),
         },
     }
 }

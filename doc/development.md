@@ -37,18 +37,22 @@ in human-readable formats. It reads a typed `NonZeroU32` in other formats.
 `CharPattern` values. `SentinelTable::compile` sorts opening markers by
 decreasing character count. It includes escapes and closing markers when
 computing the maximum lookahead, even though they only apply inside a token.
-The lexer keeps the table. The decoder keeps the mapping from each four-bit
-string ID to a position in the sorted rules. A position can change when
-another rule is inserted, so use the ID on the wire.
+Both engines keep the table so they can make the same decision when a
+short string opener falls back to punctuation or identifier text. The table
+maps each four-bit string ID to a position in the sorted rules. A position
+can change when another rule is inserted, so use the ID on the wire.
 
 ### Lex source
 
 1. [lexer/mod.rs](../src/lexer/mod.rs) writes the [header](../src/header/mod.rs).
    [unicode.rs](../src/unicode.rs) reads through a `LargeReader` in 4 KiB
    chunks and retains incomplete UTF-8 sequences between reads.
-2. [`LookaheadScanner`](../src/lexer/scanner.rs) keeps up to 16 Unicode scalars
-   available. When scanning an identifier or punctuation run, the lexer checks
-   for a sentinel before consuming each additional scalar. This is where
+2. [`LookaheadScanner`](../src/lexer/scanner.rs) buffers the longest marker
+   and any extra lookahead needed for `max_len.error = false`. The largest
+   probe spans 304 scalars for two 16-scalar delimiters and 16 escaped
+   characters, each with a 16-scalar escape prefix. When scanning an identifier
+   or punctuation run, the lexer checks for a sentinel before consuming each
+   additional scalar. This is where
    `foo--note` splits.
 3. A `ConfinedWriter` stages variable-length payloads in the caller's buffer.
    [`unindent_in_place`](../src/lexer/unindent.rs) can shrink or expand a

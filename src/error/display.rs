@@ -6,7 +6,7 @@ use amplify::num::u4;
 use strict_encoding::DecodeError;
 
 use super::{DecodeStreamError, LexError};
-use crate::{Comment, Config, Token, Whitespace};
+use crate::{Comment, CommentKind, Config, Token, Whitespace};
 
 #[derive(Copy, Clone, Display)]
 enum Name<'a> {
@@ -45,11 +45,11 @@ impl<'a> Name<'a> {
     }
 
     fn comment(kind: Comment) -> Self {
-        match kind {
-            Comment::SingleLine => Self::SingleLine,
-            Comment::MultiLine => Self::MultiLine,
-            Comment::DocSingleLine => Self::DocSingleLine,
-            Comment::DocMultiLine => Self::DocMultiLine,
+        match kind.kind() {
+            CommentKind::SingleLine => Self::SingleLine,
+            CommentKind::MultiLine => Self::MultiLine,
+            CommentKind::DocSingleLine => Self::DocSingleLine,
+            CommentKind::DocMultiLine => Self::DocMultiLine,
         }
     }
 
@@ -114,6 +114,11 @@ impl LexError {
                 }
             }
             Self::ConsecutiveSameToken { tag } => Name::token(*tag, config).consecutive(f),
+            Self::StringTooLong { ty, max } => {
+                let name = Name::string(*ty, config);
+                let plural = if *max == 1 { "" } else { "s" };
+                write!(f, "{name} exceeds the limit of {max} character{plural}")
+            }
             Self::UnterminatedString { ty } => {
                 write!(f, "unterminated {}", Name::string(*ty, config))
             }
@@ -157,6 +162,9 @@ impl DecodeStreamError {
             }
             Self::UnknownStringType { .. } => {
                 f.write_str(".qlex stream uses a string rule missing from the configuration")
+            }
+            Self::UnconfiguredComment { kind } if kind.index() != 0 => {
+                write!(f, "missing marker {} for {}s", kind.index() + 1, Name::comment(*kind))
             }
             Self::UnconfiguredComment { kind } => {
                 write!(f, "{}s are disabled in this configuration", Name::comment(*kind))

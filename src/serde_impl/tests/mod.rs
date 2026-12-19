@@ -6,7 +6,7 @@ use serde::de::IntoDeserializer;
 use serde::de::value::{
     BoolDeserializer, BorrowedStrDeserializer, BytesDeserializer, Error as ValueError,
     I64Deserializer, MapDeserializer, U8Deserializer, U32Deserializer, U64Deserializer,
-    UnitDeserializer,
+    SeqDeserializer, UnitDeserializer,
 };
 use serde::{Deserialize, Serialize};
 
@@ -247,4 +247,16 @@ fn string_rules_sort_keys_and_reject_duplicates_and_overflow() {
     let over_map_de =
         MapDeserializer::<_, ValueError>::new(seventeen_keys.into_iter().map(|k| (k, sample_a)));
     assert!(StringRules::deserialize(over_map_de).is_err());
+}
+
+#[test]
+fn line_alternatives_deserialize_without_alloc() {
+    use crate::{CommentRules, Delim};
+
+    let markers = ["///", "//!"];
+    let seq = SeqDeserializer::<_, ValueError>::new(markers.into_iter());
+    let rules = CommentRules::<Delim>::deserialize(seq).unwrap();
+    assert!(rules.iter().map(|p| p.as_str()).eq(markers));
+    let seq = SeqDeserializer::<_, ValueError>::new(["a", "b", "c", "d", "e"].into_iter());
+    assert!(CommentRules::<Delim>::deserialize(seq).is_err());
 }

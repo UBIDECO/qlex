@@ -34,14 +34,20 @@ many payload bytes. A whitespace record ends after its count.
 | --- | --- | --- | --- |
 | `10` | `Ident` | `u8` length, text | 1–255 bytes |
 | `20` | `Punct` | `u8` length, text | 1–32 Unicode scalars, at most 128 bytes |
-| `31` | `Comment::SingleLine` | `u24` length, text | 0–1,048,576 bytes |
-| `32` | `Comment::MultiLine` | `u24` length, text | 0–1,048,576 bytes |
-| `33` | `Comment::DocSingleLine` | `u24` length, text | 0–1,048,576 bytes |
-| `34` | `Comment::DocMultiLine` | `u24` length, text | 0–1,048,576 bytes |
+| `31`, `35`, `39`, `3D` | `CommentKind::SingleLine` | `u24` length, text | 0–1,048,576 bytes |
+| `32`, `36`, `3A`, `3E` | `CommentKind::MultiLine` | `u24` length, text | 0–1,048,576 bytes |
+| `33`, `37`, `3B`, `3F` | `CommentKind::DocSingleLine` | `u24` length, text | 0–1,048,576 bytes |
+| `34`, `38`, `3C`, `30` | `CommentKind::DocMultiLine` | `u24` length, text | 0–1,048,576 bytes |
 | `41` | `Whitespace::Newline` | `u8` count | 1–255 line endings |
 | `42` | `Whitespace::Spaces` | `u8` count | 1–255 spaces |
 | `43` | `Whitespace::Tabs` | `u8` count | 1–255 tabs, only when `tab.join = false` |
 | `50`–`5F` | `String { ty }` | Rule-sized length, text | 0 through the configured byte limit |
+
+The four comment tags in each row correspond to marker indices 0 through 3
+in configuration order. For a base subtype `b` from 1 to 4 and index `i`,
+the low nibble is `(b + 4 * i) & 0x0f`. In particular, `30` selects the fourth
+documentation block marker. An unconfigured index is an error. Existing
+single-marker configurations still use `31` through `34`.
 
 For a string, the low four bits are the configured `id`. Choose the prefix
 width from that rule's **limit**, even for an empty string.

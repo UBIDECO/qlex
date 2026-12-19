@@ -219,6 +219,7 @@ fn u32max_test_config() -> Config {
     let mut strings = StringRules::new();
     strings
         .insert(AsciiName::try_from_str("s").unwrap(), StringConfig {
+            max_len: None,
             id: u4::with(0),
             delim: delim_from_str("'''").unwrap(),
             limit: Limit::MAX,
@@ -233,10 +234,10 @@ fn u32max_test_config() -> Config {
         whitespace: WhitespaceConfig::default(),
         strings,
         comments: CommentsConfig {
-            singleline: Some(delim_from_str("#").unwrap()),
-            doc_singleline: None,
-            multiline: None,
-            doc_multiline: None,
+            singleline: delim_from_str("#").unwrap().into(),
+            doc_singleline: Default::default(),
+            multiline: Default::default(),
+            doc_multiline: Default::default(),
         },
     }
 }

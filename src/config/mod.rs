@@ -10,6 +10,7 @@
 //!   [`Limit`].
 //! - [`CommentsConfig`] uses [`Delim`] prefixes and [`DelimPair`] markers.
 
+mod comments;
 mod delim;
 mod limit;
 mod strings;
@@ -17,9 +18,12 @@ mod whitespace;
 #[cfg(test)]
 mod tests;
 
+pub use comments::{CommentRules, CommentsConfig, MAX_COMMENT_RULES};
 pub use delim::{Delim, DelimPair, MAX_SENTINEL_BYTES, MAX_SENTINEL_CHARS, delim_from_str};
 pub use limit::Limit;
-pub use strings::{MAX_RULE_NAME_LEN, MAX_STRING_RULES, StringConfig, StringRules};
+pub use strings::{
+    MAX_FALLBACK_CHARS, MAX_RULE_NAME_LEN, MAX_STRING_RULES, MaxLen, StringConfig, StringRules,
+};
 pub use whitespace::{TabConfig, WhitespaceConfig};
 
 use crate::error::ConfigError;
@@ -57,44 +61,4 @@ impl Config {
     pub fn validate(&self) -> Result<(), ConfigError> {
         crate::sentinel::SentinelTable::compile(self).map(|_| ())
     }
-}
-
-/// Single-line, multi-line, and documentation comment configuration
-/// (`[comments]`).
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
-pub struct CommentsConfig {
-    /// Prefix marker for single-line regular comments (e.g. `"--"`).
-    #[cfg_attr(
-        feature = "serde",
-        serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            with = "crate::serde_impl::delim::optional"
-        )
-    )]
-    pub singleline: Option<Delim>,
-    /// Prefix marker for single-line documentation comments (e.g. `"---"`).
-    #[cfg_attr(
-        feature = "serde",
-        serde(
-            default,
-            rename = "doc-singleline",
-            skip_serializing_if = "Option::is_none",
-            with = "crate::serde_impl::delim::optional"
-        )
-    )]
-    pub doc_singleline: Option<Delim>,
-    /// Opening and closing markers for multi-line regular comments (e.g. `"{-"`
-    /// / `"-}"`).
-    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
-    pub multiline: Option<DelimPair>,
-    /// Opening and closing markers for multi-line documentation comments (e.g.
-    /// `"{--"` / `"--}"`).
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, rename = "doc-multiline", skip_serializing_if = "Option::is_none")
-    )]
-    pub doc_multiline: Option<DelimPair>,
 }

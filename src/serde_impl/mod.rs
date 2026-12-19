@@ -2,6 +2,7 @@
 //! derive. All visitors construct their values directly in fixed-capacity
 //! storage.
 
+mod comments;
 pub(crate) mod delim;
 #[cfg(test)]
 mod tests;

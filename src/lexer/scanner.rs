@@ -2,7 +2,7 @@
 
 use amplify::io::traits::Read;
 
-use crate::config::MAX_SENTINEL_CHARS;
+use crate::config::{MAX_FALLBACK_CHARS, MAX_SENTINEL_CHARS};
 use crate::error::{LexError, SourcePosition, SourceSpan};
 use crate::unicode::Utf8StreamReader;
 
@@ -52,10 +52,13 @@ impl Cursor {
     }
 }
 
+// Opening and closing delimiters plus up to one escape prefix per character.
+const MAX_WINDOW: usize = 2 * MAX_SENTINEL_CHARS + MAX_FALLBACK_CHARS * (MAX_SENTINEL_CHARS + 1);
+
 /// Fixed-capacity Unicode scalar lookahead over [`Utf8StreamReader<R>`].
 pub(super) struct LookaheadScanner<R> {
     stream: Utf8StreamReader<R>,
-    window: [char; MAX_SENTINEL_CHARS],
+    window: [char; MAX_WINDOW],
     window_len: usize,
     lookahead: usize,
     eof: bool,
@@ -67,7 +70,7 @@ impl<R: Read> LookaheadScanner<R> {
     pub(super) const fn new(input: R, lookahead: usize) -> Self {
         Self {
             stream: Utf8StreamReader::new(input),
-            window: ['\0'; MAX_SENTINEL_CHARS],
+            window: ['\0'; MAX_WINDOW],
             window_len: 0,
             lookahead,
             eof: false,
@@ -119,6 +122,13 @@ impl<R: Read> LookaheadScanner<R> {
             start,
             end: self.position(),
         })
+    }
+
+    /// Span of one scalar at an offset in the current lookahead window.
+    pub(super) fn span_at(&self, offset: usize) -> SourceSpan {
+        let mut cursor = self.cursor;
+        cursor.advance(self.window[..offset].iter().copied());
+        cursor.advance(core::iter::once(self.window[offset]))
     }
 
     pub(super) fn span(&self, count: usize) -> SourceSpan {

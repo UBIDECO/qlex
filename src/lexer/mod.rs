@@ -350,7 +350,7 @@ impl<R: Read, F: FnMut(LexDiagnostic)> Scan<'_, R, F> {
         let max = rule.limit.as_usize();
         let table = &self.lexer.sentinels;
         let delim = table.string_delim(ty).unwrap();
-        let escape = table.string_escape(ty);
+        let mut remaining = rule.max_len.map_or(usize::MAX, |bound| bound.chars);
         let payload_start = self.scanner.cursor();
         let mut payload = Payload::new(token, &mut buf[..max]);
         let mut escaped = false;
@@ -367,34 +367,50 @@ impl<R: Read, F: FnMut(LexDiagnostic)> Scan<'_, R, F> {
                 return Ok(0);
             };
 
-            if !escaped {
-                // When both prefixes match, the longer one wins.
-                if let Some(esc) = escape &&
-                    esc.matches_prefix(window) &&
-                    (esc.char_len() >= delim.char_len() || !delim.matches_prefix(window))
-                {
-                    for &c in esc.chars() {
-                        self.stage(&mut payload, c)?;
-                    }
-                    escaped = true;
-                    continue;
-                }
-                if delim.matches_prefix(window) {
-                    self.scanner.consume(delim.char_len());
-                    break;
-                }
+            let escape = if escaped {
+                None
+            } else {
+                table.match_escape(ty, window)
+            };
+            if !escaped && escape.is_none() && delim.matches_prefix(window) {
+                self.scanner.consume(delim.char_len());
+                break;
             }
-            if let Some(nl) = table.match_newline(window) {
-                if !rule.multiline {
-                    let span = self.scanner.span(nl.char_len());
-                    self.error(LexError::NewlineInSingleLineString { ty }, span)?;
-                    // Leave the newline to the normal whitespace scanner.
-                    return Ok(0);
+            let newline = table.match_newline(window);
+            if escape.is_none() &&
+                !rule.multiline &&
+                let Some(nl) = newline
+            {
+                let span = self.scanner.span(nl.char_len());
+                self.error(LexError::NewlineInSingleLineString { ty }, span)?;
+                // Leave the newline to the normal whitespace scanner.
+                return Ok(0);
+            }
+            if !escaped {
+                // Charge the entire escape at its prefix. A paired newline
+                // contributes two scalars even though it matches as one marker.
+                let width = if escape.is_some() {
+                    1
+                } else {
+                    newline.map_or(1, |nl| nl.char_len())
+                };
+                if width > remaining && !payload.oversized {
+                    let span = self.scanner.span_at(remaining);
+                    payload.oversized = true;
+                    self.error(
+                        LexError::StringTooLong {
+                            ty,
+                            max: rule.max_len.unwrap().chars,
+                        },
+                        span,
+                    )?;
                 }
-                if !escaped {
-                    for &c in nl.chars() {
+                remaining = remaining.saturating_sub(width);
+                if let Some(pattern) = escape.or(newline) {
+                    for &c in pattern.chars() {
                         self.stage(&mut payload, c)?;
                     }
+                    escaped = escape.is_some();
                     continue;
                 }
             }
@@ -406,7 +422,22 @@ impl<R: Read, F: FnMut(LexDiagnostic)> Scan<'_, R, F> {
         if rule.newline_unindent && self.count == before {
             let ws = &self.lexer.config.whitespace;
             match unindent_in_place(buf, len, max, ws) {
-                Ok(len) => return Ok(len),
+                Ok(len) => {
+                    // A partially stripped tab can expand into several spaces.
+                    if let Some(bound) = rule.max_len &&
+                        rule.excess_char_offset(core::str::from_utf8(&buf[..len]).unwrap())
+                            .is_some()
+                    {
+                        self.error(
+                            LexError::StringTooLong {
+                                ty,
+                                max: bound.chars,
+                            },
+                            opening,
+                        )?;
+                    }
+                    return Ok(len);
+                }
                 Err(offset) => {
                     let span = payload_start.span_at(&buf[..len], offset);
                     self.error(

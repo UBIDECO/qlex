@@ -105,6 +105,35 @@ An escape prefix must differ from the rule's delimiter. If both match at
 one position, the longer match wins. Escaping a newline does not make it
 valid in a single-line rule.
 
+### Character limits
+
+Use `max_len` for a logical character bound in addition to the byte `limit`.
+The [Rust example](../example/rust.toml) distinguishes single-quoted literals
+from lifetime names with this rule. The example covers a subset of Rust.
+It does not handle raw strings with embedded quotes, nested block comments
+or multi-scalar escape forms such as `\u{1F980}`.
+
+```toml
+[strings]
+single = { id = 0, delim = "'", limit = "8bit", escape = "\\", max_len = { chars = 1, error = false } }
+```
+
+Count Unicode scalars between the delimiters. An escape prefix and the next
+scalar count together as one character. For example, `'λ'` and `'\n'` each
+contain one character and two payload bytes. Empty strings are allowed.
+
+- With `error = true` (the default), `chars` can be 1–1,048,576. The first
+  excess character triggers an error. Both the raw and unindented payloads
+  must fit.
+- With `error = false`, `chars` can be 1–16. The lexer checks for a closing
+  delimiter within that bound before consuming the opener. If the check fails,
+  it tries shorter matching markers and then ordinary tokenization. For
+  example, `&'static` becomes punctuation `&'` and identifier `static`.
+  An enabled line ending ends the search for a single-line literal.
+
+Omitting `max_len` leaves the byte limit as the only length check.
+The byte limit always determines the encoded length prefix.
+
 ### Byte limits
 
 An integer specifies the maximum payload size in bytes, from 1 through
@@ -144,6 +173,22 @@ both require a nonzero tab width.
 just before the next enabled line ending. `multiline` and `doc-multiline`
 take `{ start, end }` pairs. The first matching end marker closes the comment.
 Nested opening markers are ordinary content.
+
+Each field accepts one marker or an ordered array of one to four markers.
+Omit a field to disable it. The lexer matches the longest opener and uses
+its paired closer. For example, `//!` takes priority over `//`.
+
+```toml
+[comments]
+singleline = "//"
+multiline = { start = "/*", end = "*/" }
+doc-singleline = ["///", "//!"]
+doc-multiline = [{ start = "/**", end = "*/" }, { start = "/*!", end = "*/" }]
+```
+
+The [wire tag](wire-format.md#token-records) records the position in the array.
+Keep the order stable for a given language version so decoding restores
+the original markers. Serde writes a single marker in the scalar or table form.
 
 Each comment can hold up to 1 MiB of UTF-8 excluding its markers. Within
 comment and string payloads, tabs and line endings are preserved except for

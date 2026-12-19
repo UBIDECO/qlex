@@ -79,7 +79,7 @@ error: consecutive `single` string literals are not allowed
 1 | 'a''b'
   |    ^^^
 
-qlex: aborting after 1 error
+qlex: scan complete, 1 error found
 ```
 
 Line and column numbers start at one. CRLF counts as a single line break,

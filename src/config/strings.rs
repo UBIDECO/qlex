@@ -15,6 +15,41 @@ pub const MAX_STRING_RULES: usize = 16;
 /// Maximum ASCII byte length of a string rule key in [`StringRules`].
 pub const MAX_RULE_NAME_LEN: usize = 64;
 
+/// Maximum logical length for strings requiring non-consuming lookahead.
+pub const MAX_FALLBACK_CHARS: usize = 16;
+
+/// Character bound independent of the string's encoded byte limit.
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
+pub struct MaxLen {
+    /// Unicode scalars, counting an escape and its following scalar together.
+    pub chars: usize,
+    /// Report overflow (default), or treat unmatched openers as ordinary text.
+    #[cfg_attr(feature = "serde", serde(default = "default_error"))]
+    pub error: bool,
+}
+
+#[cfg(feature = "serde")]
+fn default_error() -> bool { true }
+
+impl MaxLen {
+    pub(crate) fn validate(self) -> Result<(), ConfigError> {
+        let max = if self.error {
+            crate::MAX_TOKEN_LEN
+        } else {
+            MAX_FALLBACK_CHARS
+        };
+        if !(1..=max).contains(&self.chars) {
+            return Err(ConfigError::InvalidMaxLen {
+                chars: self.chars,
+                max,
+            });
+        }
+        Ok(())
+    }
+}
+
 /// Configuration for a single named string literal rule (`[strings.<name>]`).
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -29,6 +64,9 @@ pub struct StringConfig {
     pub delim: Delim,
     /// Maximum UTF-8 byte length of the string payload (`1..=MAX_TOKEN_LEN`).
     pub limit: Limit,
+    /// Optional logical character limit, excluding the surrounding delimiters.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub max_len: Option<MaxLen>,
     /// Whether raw line endings are permitted inside the string literal.
     #[cfg_attr(feature = "serde", serde(default))]
     pub multiline: bool,
@@ -46,6 +84,27 @@ pub struct StringConfig {
         )
     )]
     pub escape: Option<Delim>,
+}
+
+impl StringConfig {
+    /// Byte offset of the first excess logical character in a staged payload.
+    pub(crate) fn excess_char_offset(&self, text: &str) -> Option<usize> {
+        let bound = self.max_len?;
+        if text.len() <= bound.chars {
+            return None;
+        }
+        let mut rest = text;
+        let escape = self.escape.as_ref().map(|prefix| prefix.as_str());
+        for _ in 0..bound.chars {
+            if let Some(prefix) = escape &&
+                let Some(after) = rest.strip_prefix(prefix)
+            {
+                rest = after;
+            }
+            rest = &rest[rest.chars().next()?.len_utf8()..];
+        }
+        (!rest.is_empty()).then_some(text.len() - rest.len())
+    }
 }
 
 /// Key-sorted `no_alloc` map of up to 16 named string rules (`u4` IDs

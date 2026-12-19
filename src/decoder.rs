@@ -4,46 +4,49 @@
 // `DecodeStreamError` (see `#[allow(clippy::large_enum_variant)]` in `src/error.rs`).
 #![allow(clippy::result_large_err)]
 
-use amplify::confined::{U16MAX, U32MAX, U8MAX};
-use amplify::io::traits::{Read, Write};
-use amplify::io::{ConfinedIoError, ErrorKind, IoError, LargeReader, LargeWriter};
+use amplify::confined::{U8MAX, U16MAX, U32MAX};
 #[cfg(feature = "std")]
 use amplify::io::StdIo;
+use amplify::io::traits::{Read, Write};
+use amplify::io::{ConfinedIoError, ErrorKind, IoError, LargeReader, LargeWriter};
 use amplify::num::u4;
 use strict_encoding::{ReadRaw, StrictDecode, StrictReader};
 
-use crate::config::{Config, StringConfig, WhitespaceConfig, MAX_STRING_RULES};
+use crate::MAX_TOKEN_LEN;
+use crate::config::{Config, MAX_STRING_RULES, StringConfig, WhitespaceConfig};
 use crate::error::{ConfigError, DecodeStreamError};
 use crate::header::QlexHeader;
 use crate::sentinel::compile_string_index;
 use crate::token::{Comment, Token, Whitespace};
 use crate::unicode::{is_ident_char, is_punct_char};
-use crate::MAX_TOKEN_LEN;
 
 const SPACES_255: [u8; U8MAX] = [b' '; U8MAX];
 const TABS_255: [u8; U8MAX] = [b'\t'; U8MAX];
 const LF_255: [u8; U8MAX] = [b'\n'; U8MAX];
 const CR_255: [u8; U8MAX] = [b'\r'; U8MAX];
 
-/// Deterministic, confined, single-pass streaming `.qlex` decoder owning its [`Config`] by value.
+/// Deterministic, confined, single-pass streaming `.qlex` decoder owning its
+/// [`Config`] by value.
 ///
 /// `Decoder` reads `.qlex` binary streams up to `U32MAX` bytes via
-/// [`StrictReader<LargeReader<R>>`], validates [`QlexHeader`] against its owned [`Config`],
-/// enforces the no-consecutive-same-tag invariant and per-token byte/character bounds using the
-/// caller-supplied reusable `&mut [u8; 1 << 20]` buffer, and writes reconstructed UTF-8 source
-/// text bounded by `U32MAX` bytes via [`LargeWriter<W>`].
+/// [`StrictReader<LargeReader<R>>`], validates [`QlexHeader`] against its owned
+/// [`Config`], enforces the no-consecutive-same-tag invariant and per-token
+/// byte/character bounds using the caller-supplied reusable `&mut [u8; 1 <<
+/// 20]` buffer, and writes reconstructed UTF-8 source text bounded by `U32MAX`
+/// bytes via [`LargeWriter<W>`].
 #[derive(Clone, PartialEq, Eq, Debug, Getters)]
 pub struct Decoder {
     /// Validated language configuration owned by this decoder.
     config: Config,
-    /// Precompiled `u4` string rule ID -> `Config::strings` sorted-slice index lookup table.
+    /// Precompiled `u4` string rule ID -> `Config::strings` sorted-slice index
+    /// lookup table.
     #[getter(skip)]
     strings_by_id: [Option<u4>; MAX_STRING_RULES],
 }
 
 impl Decoder {
-    /// Validates `config`, builds its `u4` string rule index, and constructs a [`Decoder`] owning
-    /// `config` by value.
+    /// Validates `config`, builds its `u4` string rule index, and constructs a
+    /// [`Decoder`] owning `config` by value.
     #[inline]
     pub fn new(config: Config) -> Result<Self, ConfigError> {
         let strings_by_id = compile_string_index(&config)?;
@@ -55,15 +58,15 @@ impl Decoder {
 
     /// Consumes this [`Decoder`] and returns the owned [`Config`].
     #[inline]
-    pub fn into_config(self) -> Config {
-        self.config
-    }
+    pub fn into_config(self) -> Config { self.config }
 
-    /// Streams a strict-encoded `.qlex` binary input from `input`, validates its [`QlexHeader`]
-    /// and token invariants against [`Self::config`], and writes reconstructed UTF-8 source text
-    /// to `output` using the caller-provided reusable 1 MiB `buf`.
+    /// Streams a strict-encoded `.qlex` binary input from `input`, validates
+    /// its [`QlexHeader`] and token invariants against [`Self::config`], and
+    /// writes reconstructed UTF-8 source text to `output` using the
+    /// caller-provided reusable 1 MiB `buf`.
     ///
-    /// Flushes `output` on completion and returns the total number of source bytes written.
+    /// Flushes `output` on completion and returns the total number of source
+    /// bytes written.
     pub fn decode<R: Read, W: Write>(
         &self,
         input: R,
@@ -73,7 +76,8 @@ impl Decoder {
         let mut reader: StrictReader<LargeReader<R>> = StrictReader::with(LargeReader::new(input));
         let mut writer: LargeWriter<W> = LargeWriter::new(output);
 
-        // 1. Strict-decode and verify `.qlex` header (`LangName` + `Version`) at offset 0.
+        // 1. Strict-decode and verify `.qlex` header (`LangName` + `Version`)
+        //    at offset 0.
         let header = QlexHeader::strict_decode(&mut reader)?;
         if header.name != self.config.name {
             return Err(DecodeStreamError::HeaderNameMismatch {
@@ -90,7 +94,8 @@ impl Decoder {
 
         let mut prev_tag: Option<u8> = None;
 
-        // 2. Decode tokens until clean EOF at a token boundary (including exact `U32MAX` streams).
+        // 2. Decode tokens until clean EOF at a token boundary (including exact
+        //    `U32MAX` streams).
         loop {
             let mut large = reader.unbox();
             if large.is_exhausted() {
@@ -132,8 +137,8 @@ impl Decoder {
         Ok(u64::from(writer.count_u32()))
     }
 
-    /// Convenience adapter around [`Self::decode`] accepting arbitrary [`std::io::Read`] and
-    /// [`std::io::Write`] streams via [`StdIo`].
+    /// Convenience adapter around [`Self::decode`] accepting arbitrary
+    /// [`std::io::Read`] and [`std::io::Write`] streams via [`StdIo`].
     #[cfg(feature = "std")]
     #[inline]
     pub fn decode_std<R: std::io::Read, W: std::io::Write>(
@@ -384,13 +389,12 @@ impl TryFrom<Config> for Decoder {
     type Error = ConfigError;
 
     #[inline]
-    fn try_from(config: Config) -> Result<Self, Self::Error> {
-        Self::new(config)
-    }
+    fn try_from(config: Config) -> Result<Self, Self::Error> { Self::new(config) }
 }
 
-/// Prepends an already-probed tag byte onto an inner [`ReadRaw`] source so [`Token::strict_decode`]
-/// remains the single decoding authority without misclassifying mid-token EOF as clean stream EOF.
+/// Prepends an already-probed tag byte onto an inner [`ReadRaw`] source so
+/// [`Token::strict_decode`] remains the single decoding authority without
+/// misclassifying mid-token EOF as clean stream EOF.
 struct PrependByte<'a, R> {
     first: Option<u8>,
     rest: &'a mut R,
@@ -421,9 +425,9 @@ impl<R: ReadRaw> ReadRaw for PrependByte<'_, R> {
     }
 }
 
-/// Probes 1 byte from a released inner stream after [`LargeReader`] reaches exact `U32MAX` bytes,
-/// succeeding on clean EOF (`Ok(0)`) and returning [`ConfinedIoError::Oversize`] if any trailing
-/// byte remains.
+/// Probes 1 byte from a released inner stream after [`LargeReader`] reaches
+/// exact `U32MAX` bytes, succeeding on clean EOF (`Ok(0)`) and returning
+/// [`ConfinedIoError::Oversize`] if any trailing byte remains.
 #[inline]
 fn probe_exhausted_eof<R: Read>(inner: &mut R) -> Result<(), DecodeStreamError> {
     let mut probe = [0u8; 1];
@@ -445,8 +449,8 @@ fn probe_exhausted_eof<R: Read>(inner: &mut R) -> Result<(), DecodeStreamError> 
     }
 }
 
-/// Probes the leading 1-byte token wire tag at a token boundary, returning `Ok(None)` at clean
-/// EOF or `Ok(Some(tag))` when another token follows.
+/// Probes the leading 1-byte token wire tag at a token boundary, returning
+/// `Ok(None)` at clean EOF or `Ok(Some(tag))` when another token follows.
 #[inline]
 fn probe_next_tag_byte<R: Read>(
     large: &mut LargeReader<R>,
@@ -457,9 +461,7 @@ fn probe_next_tag_byte<R: Read>(
             Ok(0) => return Ok(None),
             Ok(1) => return Ok(Some(tag_buf[0])),
             Ok(_) => {
-                return Err(DecodeStreamError::Io(IoError::from_kind(
-                    ErrorKind::InvalidData,
-                )));
+                return Err(DecodeStreamError::Io(IoError::from_kind(ErrorKind::InvalidData)));
             }
             Err(ref err) if err.kind() == ErrorKind::Interrupted => continue,
             Err(err) => return Err(DecodeStreamError::Io(err)),
@@ -479,8 +481,8 @@ fn flush_retry_interrupted<W: Write>(writer: &mut LargeWriter<W>) -> Result<(), 
     }
 }
 
-/// Reads a `u24` LE length-prefixed comment payload (`0..=MAX_TOKEN_LEN`) into `buf` and validates
-/// UTF-8.
+/// Reads a `u24` LE length-prefixed comment payload (`0..=MAX_TOKEN_LEN`) into
+/// `buf` and validates UTF-8.
 #[inline]
 fn read_utf8_comment_payload<'b, R: ReadRaw>(
     reader: &mut R,
@@ -494,15 +496,15 @@ fn read_utf8_comment_payload<'b, R: ReadRaw>(
 /// Returns `true` if `text` contains any enabled line-ending sequence in `ws`.
 #[inline]
 fn has_enabled_newline(text: &str, ws: &WhitespaceConfig) -> bool {
-    (ws.lf && text.contains('\n'))
-        || (ws.cr && text.contains('\r'))
-        || (ws.lfcr && text.contains("\n\r"))
-        || (ws.crlf && text.contains("\r\n"))
+    (ws.lf && text.contains('\n')) ||
+        (ws.cr && text.contains('\r')) ||
+        (ws.lfcr && text.contains("\n\r")) ||
+        (ws.crlf && text.contains("\r\n"))
 }
 
-/// Returns `true` if `text` contains any enabled newline, string opening delimiter, or comment
-/// opening marker from `config` (none of which can ever appear inside a valid `Ident` or `Punct`
-/// token emitted by [`crate::Lexer`]).
+/// Returns `true` if `text` contains any enabled newline, string opening
+/// delimiter, or comment opening marker from `config` (none of which can ever
+/// appear inside a valid `Ident` or `Punct` token emitted by [`crate::Lexer`]).
 fn contains_top_sentinel(text: &str, config: &Config) -> bool {
     if has_enabled_newline(text, &config.whitespace) {
         return true;
@@ -512,31 +514,31 @@ fn contains_top_sentinel(text: &str, config: &Config) -> bool {
             return true;
         }
     }
-    if let Some(s) = &config.comments.singleline
-        && text.contains(s.as_str())
+    if let Some(s) = &config.comments.singleline &&
+        text.contains(s.as_str())
     {
         return true;
     }
-    if let Some(s) = &config.comments.doc_singleline
-        && text.contains(s.as_str())
+    if let Some(s) = &config.comments.doc_singleline &&
+        text.contains(s.as_str())
     {
         return true;
     }
-    if let Some(pair) = &config.comments.multiline
-        && text.contains(pair.start.as_str())
+    if let Some(pair) = &config.comments.multiline &&
+        text.contains(pair.start.as_str())
     {
         return true;
     }
-    if let Some(pair) = &config.comments.doc_multiline
-        && text.contains(pair.start.as_str())
+    if let Some(pair) = &config.comments.doc_multiline &&
+        text.contains(pair.start.as_str())
     {
         return true;
     }
     false
 }
 
-/// Validates that `text` can be wrapped in `rule.delim` without violating single-line or
-/// delimiter/escape framing invariants.
+/// Validates that `text` can be wrapped in `rule.delim` without violating
+/// single-line or delimiter/escape framing invariants.
 fn validate_string_payload(
     text: &str,
     rule: &StringConfig,
@@ -553,11 +555,11 @@ fn validate_string_payload(
     let delim = rule.delim.as_str();
     let esc = rule.escape.as_ref().map(|d| d.as_str());
 
-    // When `newline_unindent` is active and `delim` or `esc` itself contains whitespace, leading
-    // whitespace stripping / tab expansion can legitimately alter whitespace adjacent to newlines.
-    if rule.newline_unindent
-        && (delim.contains([' ', '\t'])
-            || esc.is_some_and(|e| e.contains([' ', '\t', '\n', '\r'])))
+    // When `newline_unindent` is active and `delim` or `esc` itself contains
+    // whitespace, leading whitespace stripping / tab expansion can legitimately
+    // alter whitespace adjacent to newlines.
+    if rule.newline_unindent &&
+        (delim.contains([' ', '\t']) || esc.is_some_and(|e| e.contains([' ', '\t', '\n', '\r'])))
     {
         return Ok(());
     }
@@ -609,23 +611,36 @@ mod tests {
     use amplify::io::traits::{Read, Write};
     use amplify::io::{ConfinedIoError, ErrorKind, IoError, IoResult, NullIo};
     use amplify::num::u4;
-    use strict_encoding::{DecodeError, StrictEncode, StrictSerialize, StrictWriter, WriteRaw};
+    use strict_encoding::{DecodeError, StrictEncode, StrictWriter, WriteRaw};
 
     use super::Decoder;
     use crate::config::tests::build_parseltongue_config;
     use crate::config::{
-        delim_from_str, CommentsConfig, Config, DelimPair, Limit, StringConfig, StringRules,
-        TabConfig, WhitespaceConfig,
+        CommentsConfig, Config, DelimPair, Limit, StringConfig, StringRules, TabConfig,
+        WhitespaceConfig, delim_from_str,
     };
     use crate::error::{ConfigError, DecodeStreamError};
     use crate::header::{AsciiName, LangName, QlexHeader, Version};
     use crate::lexer::Lexer;
     use crate::token::{Comment, Token};
-    use crate::{TokenBuf, MAX_TOKEN_LEN};
+    use crate::{MAX_TOKEN_LEN, TokenBuf};
 
-    /// Runs `f` with a reusable `&mut TokenBuf` (`[u8; 1 << 20]`): heap-allocated when `alloc` is
-    /// enabled (avoiding stack pressure across parallel test threads) and stack-backed in pure
-    /// `no_std` + `no_alloc` builds.
+    fn write_header(config: &crate::config::Config, buf: &mut [u8]) -> usize {
+        let cursor = config
+            .header()
+            .strict_encode(StrictWriter::buffer::<264>())
+            .unwrap()
+            .unbox()
+            .release();
+        let written = usize::try_from(cursor.position()).unwrap();
+        buf[..written].copy_from_slice(&cursor.into_inner()[..written]);
+        written
+    }
+
+    /// Runs `f` with a reusable `&mut TokenBuf` (`[u8; 1 << 20]`):
+    /// heap-allocated when `alloc` is enabled (avoiding stack pressure across
+    /// parallel test threads) and stack-backed in pure `no_std` + `no_alloc`
+    /// builds.
     fn with_token_buf<T>(f: impl FnOnce(&mut TokenBuf) -> T) -> T {
         #[cfg(feature = "alloc")]
         {
@@ -642,8 +657,8 @@ mod tests {
         }
     }
 
-    /// Chunked reader yielding at most `step` bytes per call and optionally injecting one
-    /// `ErrorKind::Interrupted` before every read.
+    /// Chunked reader yielding at most `step` bytes per call and optionally
+    /// injecting one `ErrorKind::Interrupted` before every read.
     struct StepReader<'a> {
         src: &'a [u8],
         step: usize,
@@ -679,8 +694,8 @@ mod tests {
         }
     }
 
-    /// Chunked writer accepting at most `step` bytes per call and injecting `Interrupted` on both
-    /// `write` and `flush`.
+    /// Chunked writer accepting at most `step` bytes per call and injecting
+    /// `Interrupted` on both `write` and `flush`.
     struct InterruptingSliceWriter<'a> {
         dst: &'a mut [u8],
         pos: usize,
@@ -733,7 +748,8 @@ mod tests {
         }
     }
 
-    /// Zero-allocation synthetic `Read` yielding `prefix` + `repeat` copies of `fill` + `suffix`.
+    /// Zero-allocation synthetic `Read` yielding `prefix` + `repeat` copies of
+    /// `fill` + `suffix`.
     struct SyntheticStream<'a> {
         prefix: &'a [u8],
         fill: u8,
@@ -768,11 +784,6 @@ mod tests {
         }
     }
 
-    /// Writes `config.header()` into `dst` and returns the header byte length.
-    fn write_header(config: &Config, dst: &mut [u8]) -> usize {
-        config.header().strict_serialize_to_slice(dst).unwrap()
-    }
-
     #[test]
     fn decoder_owns_config_by_value_getters_and_validates_on_construction() {
         let cfg = build_parseltongue_config();
@@ -788,22 +799,16 @@ mod tests {
         let mut dup_id = build_parseltongue_config();
         dup_id
             .strings
-            .insert(
-                AsciiName::try_from_str("dup").unwrap(),
-                StringConfig {
-                    id: u4::with(0),
-                    delim: delim_from_str("~").unwrap(),
-                    limit: Limit::BITS_8,
-                    multiline: false,
-                    newline_unindent: false,
-                    escape: None,
-                },
-            )
+            .insert(AsciiName::try_from_str("dup").unwrap(), StringConfig {
+                id: u4::with(0),
+                delim: delim_from_str("~").unwrap(),
+                limit: Limit::BITS_8,
+                multiline: false,
+                newline_unindent: false,
+                escape: None,
+            })
             .unwrap();
-        assert_eq!(
-            Decoder::new(dup_id),
-            Err(ConfigError::DuplicateStringId { id: u4::with(0) })
-        );
+        assert_eq!(Decoder::new(dup_id), Err(ConfigError::DuplicateStringId { id: u4::with(0) }));
     }
 
     #[test]
@@ -815,16 +820,15 @@ mod tests {
         with_token_buf(|buf| {
             // 1. Empty source -> 19-byte header -> 0 reconstructed bytes.
             let mut qlex_empty = [0u8; 32];
-            let qlen_empty = lexer
-                .lex(&b""[..], &mut qlex_empty[..], buf)
-                .unwrap() as usize;
+            let qlen_empty = lexer.lex(&b""[..], &mut qlex_empty[..], buf).unwrap() as usize;
             let mut restored_empty = [0u8; 8];
             let dlen_empty = decoder
                 .decode(&qlex_empty[..qlen_empty], &mut restored_empty[..], buf)
                 .unwrap();
             assert_eq!(dlen_empty, 0);
 
-            // 2. Comprehensive ParselTongue source exercising every token & subtype.
+            // 2. Comprehensive ParselTongue source exercising every token &
+            //    subtype.
             let src = concat!(
                 "--- doc line\n",
                 "-- regular line\n\r",
@@ -837,7 +841,8 @@ mod tests {
                 "a+-{--adj--}b x\"str\"y '' \"\" \"\"\"\"\"\" {- -} --"
             );
 
-            // Expected normalized output (`\n\r` -> `\n`, `\t` -> 4 spaces, `"""` unindented by 4 cols).
+            // Expected normalized output (`\n\r` -> `\n`, `\t` -> 4 spaces,
+            // `"""` unindented by 4 cols).
             let expected = concat!(
                 "--- doc line\n",
                 "-- regular line\n",
@@ -859,7 +864,8 @@ mod tests {
                 .unwrap() as usize;
             assert_eq!(core::str::from_utf8(&restored[..dlen]).unwrap(), expected);
 
-            // 1-byte-at-a-time streaming with `ErrorKind::Interrupted` on both Read and Write/flush.
+            // 1-byte-at-a-time streaming with `ErrorKind::Interrupted` on both
+            // Read and Write/flush.
             let mut restored_chunked = [0u8; 1024];
             let mut writer = InterruptingSliceWriter::new(&mut restored_chunked[..], 1);
             let dlen_chunked = decoder
@@ -869,7 +875,8 @@ mod tests {
             assert_eq!(dlen_chunked, dlen);
             assert_eq!(&restored_chunked[..dlen_chunked], expected.as_bytes());
 
-            // Re-lexing reconstructed source produces byte-for-byte identical `.qlex` output.
+            // Re-lexing reconstructed source produces byte-for-byte identical
+            // `.qlex` output.
             let mut qlex_again = [0u8; 1024];
             let qlen_again = lexer
                 .lex(&restored[..dlen], &mut qlex_again[..], buf)
@@ -888,7 +895,8 @@ mod tests {
 
             #[cfg(feature = "cli")]
             {
-                let toml_cfg: Config = toml::from_str(include_str!("../parseltongue.toml")).unwrap();
+                let toml_cfg: Config =
+                    toml::from_str(include_str!("../parseltongue.toml")).unwrap();
                 let toml_dec = Decoder::new(toml_cfg).unwrap();
                 let mut toml_restored = [0u8; 1024];
                 let n_toml = toml_dec
@@ -905,7 +913,8 @@ mod tests {
             let mut qlex = [0u8; 128];
             let mut out = [0u8; 1024];
 
-            // 1. tab.join == true: "  \t " -> Spaces(7) -> "       "; Tabs(1) rejected.
+            // 1. tab.join == true: "  \t " -> Spaces(7) -> "       "; Tabs(1)
+            //    rejected.
             let cfg_join = build_parseltongue_config();
             let lex_join = Lexer::new(cfg_join.clone()).unwrap();
             let dec_join = Decoder::new(cfg_join.clone()).unwrap();
@@ -921,21 +930,19 @@ mod tests {
                 Err(DecodeStreamError::UnexpectedTabs)
             );
 
-            // 2. tab.join == false: "  \t\t " -> Spaces(2), Tabs(2), Spaces(1) -> "  \t\t ".
+            // 2. tab.join == false: "  \t\t " -> Spaces(2), Tabs(2), Spaces(1)
+            //    -> "  \t\t ".
             let mut cfg_nojoin = build_parseltongue_config();
             cfg_nojoin.whitespace.tab = TabConfig::new(4, false);
             let lex_nojoin = Lexer::new(cfg_nojoin.clone()).unwrap();
             let dec_nojoin = Decoder::new(cfg_nojoin).unwrap();
 
-            let qn2 = lex_nojoin
-                .lex(&b"  \t\t "[..], &mut qlex[..], buf)
-                .unwrap() as usize;
-            let dn2 = dec_nojoin
-                .decode(&qlex[..qn2], &mut out[..], buf)
-                .unwrap() as usize;
+            let qn2 = lex_nojoin.lex(&b"  \t\t "[..], &mut qlex[..], buf).unwrap() as usize;
+            let dn2 = dec_nojoin.decode(&qlex[..qn2], &mut out[..], buf).unwrap() as usize;
             assert_eq!(&out[..dn2], b"  \t\t ");
 
-            // 3. Canonical newline variants (`crlf`, `lfcr`, `cr`, and disabled newlines).
+            // 3. Canonical newline variants (`crlf`, `lfcr`, `cr`, and disabled
+            //    newlines).
             for (ws, expected_nl) in [
                 (
                     WhitespaceConfig {
@@ -978,7 +985,8 @@ mod tests {
                 assert_eq!(&out[..written], expected_nl);
             }
 
-            // Disabled newlines reject `Whitespace::Newline` with `NoNewlineConfigured`.
+            // Disabled newlines reject `Whitespace::Newline` with
+            // `NoNewlineConfigured`.
             let mut no_nl_cfg = build_parseltongue_config();
             no_nl_cfg.strings = StringRules::new();
             no_nl_cfg.whitespace = WhitespaceConfig {
@@ -1016,7 +1024,8 @@ mod tests {
                 Err(DecodeStreamError::Decode(DecodeError::Io(_)))
             ));
 
-            // Invalid header LangName bytes (0 length, space, control byte, non-ASCII UTF-8)
+            // Invalid header LangName bytes (0 length, space, control byte,
+            // non-ASCII UTF-8)
             for bad_hdr in [
                 &[0u8, 1, 0, 0, 0, 0, 0][..],
                 &[7, b'm', b'y', b' ', b'l', b'a', b'n', b'g', 1, 0, 0, 0, 0, 0][..],
@@ -1036,11 +1045,15 @@ mod tests {
 
             // Header language name mismatch
             let mut raw = [0u8; 64];
-            let wrong_name = QlexHeader::new(
-                LangName::try_from_str("c++").unwrap(),
-                Version::new(1, 0, 0),
-            );
-            let n_name = wrong_name.strict_serialize_to_slice(&mut raw).unwrap();
+            let wrong_name =
+                QlexHeader::new(LangName::try_from_str("c++").unwrap(), Version::new(1, 0, 0));
+            let cursor = wrong_name
+                .strict_encode(StrictWriter::buffer::<64>())
+                .unwrap()
+                .unbox()
+                .release();
+            let n_name = usize::try_from(cursor.position()).unwrap();
+            raw[..n_name].copy_from_slice(&cursor.into_inner()[..n_name]);
             assert_eq!(
                 decoder.decode(&raw[..n_name], &mut out[..], buf),
                 Err(DecodeStreamError::HeaderNameMismatch {
@@ -1051,7 +1064,13 @@ mod tests {
 
             // Header version mismatch
             let wrong_ver = QlexHeader::new(cfg.name.clone(), Version::new(2, 1, 0));
-            let n_ver = wrong_ver.strict_serialize_to_slice(&mut raw).unwrap();
+            let cursor = wrong_ver
+                .strict_encode(StrictWriter::buffer::<64>())
+                .unwrap()
+                .unbox()
+                .release();
+            let n_ver = usize::try_from(cursor.position()).unwrap();
+            raw[..n_ver].copy_from_slice(&cursor.into_inner()[..n_ver]);
             assert_eq!(
                 decoder.decode(&raw[..n_ver], &mut out[..], buf),
                 Err(DecodeStreamError::HeaderVersionMismatch {
@@ -1067,9 +1086,7 @@ mod tests {
                 raw[hdr_len] = bad_tag;
                 assert_eq!(
                     decoder.decode(&raw[..hdr_len + 1], &mut out[..], buf),
-                    Err(DecodeStreamError::Decode(DecodeError::EnumTagNotKnown(
-                        "Token", bad_tag
-                    )))
+                    Err(DecodeStreamError::Decode(DecodeError::EnumTagNotKnown("Token", bad_tag)))
                 );
             }
 
@@ -1107,7 +1124,8 @@ mod tests {
                 decoder.decode(&raw[..hdr_len + 3], &mut out[..], buf),
                 Err(DecodeStreamError::Decode(DecodeError::Io(_)))
             ));
-            // 5) Truncated payload bytes (`Ident` claims 5 bytes, only 2 bytes present)
+            // 5) Truncated payload bytes (`Ident` claims 5 bytes, only 2 bytes
+            //    present)
             raw[hdr_len..hdr_len + 4].copy_from_slice(&[0x10, 5, b'o', b'k']);
             assert!(matches!(
                 decoder.decode(&raw[..hdr_len + 4], &mut out[..], buf),
@@ -1163,7 +1181,8 @@ mod tests {
                 );
             }
 
-            // Distinct subtypes of the same outer variant remain valid (`'a'"b"`, `{-a-}{--b--}`, `\n  \t`).
+            // Distinct subtypes of the same outer variant remain valid
+            // (`'a'"b"`, `{-a-}{--b--}`, `\n  \t`).
             let valid_distinct: &[u8] = &[
                 0x50, 1, b'a', // 'a'
                 0x51, 1, 0, b'b', // "b"
@@ -1185,56 +1204,44 @@ mod tests {
     fn custom_numeric_limits_1mib_boundaries_and_ident_punct_bounds() {
         let mut strings = StringRules::new();
         strings
-            .insert(
-                AsciiName::try_from_str("s100").unwrap(),
-                StringConfig {
-                    id: u4::with(0),
-                    delim: delim_from_str("'").unwrap(),
-                    limit: Limit::try_from_u32(100).unwrap(),
-                    multiline: false,
-                    newline_unindent: false,
-                    escape: None,
-                },
-            )
+            .insert(AsciiName::try_from_str("s100").unwrap(), StringConfig {
+                id: u4::with(0),
+                delim: delim_from_str("'").unwrap(),
+                limit: Limit::try_from_u32(100).unwrap(),
+                multiline: false,
+                newline_unindent: false,
+                escape: None,
+            })
             .unwrap();
         strings
-            .insert(
-                AsciiName::try_from_str("s4096").unwrap(),
-                StringConfig {
-                    id: u4::with(1),
-                    delim: delim_from_str("\"").unwrap(),
-                    limit: Limit::try_from_u32(4096).unwrap(),
-                    multiline: false,
-                    newline_unindent: false,
-                    escape: None,
-                },
-            )
+            .insert(AsciiName::try_from_str("s4096").unwrap(), StringConfig {
+                id: u4::with(1),
+                delim: delim_from_str("\"").unwrap(),
+                limit: Limit::try_from_u32(4096).unwrap(),
+                multiline: false,
+                newline_unindent: false,
+                escape: None,
+            })
             .unwrap();
         strings
-            .insert(
-                AsciiName::try_from_str("s20bit").unwrap(),
-                StringConfig {
-                    id: u4::with(2),
-                    delim: delim_from_str("`").unwrap(),
-                    limit: Limit::BITS_20, // 1_048_575
-                    multiline: false,
-                    newline_unindent: false,
-                    escape: None,
-                },
-            )
+            .insert(AsciiName::try_from_str("s20bit").unwrap(), StringConfig {
+                id: u4::with(2),
+                delim: delim_from_str("`").unwrap(),
+                limit: Limit::BITS_20, // 1_048_575
+                multiline: false,
+                newline_unindent: false,
+                escape: None,
+            })
             .unwrap();
         strings
-            .insert(
-                AsciiName::try_from_str("smax").unwrap(),
-                StringConfig {
-                    id: u4::with(3),
-                    delim: delim_from_str("~").unwrap(),
-                    limit: Limit::MAX, // 1_048_576
-                    multiline: false,
-                    newline_unindent: false,
-                    escape: None,
-                },
-            )
+            .insert(AsciiName::try_from_str("smax").unwrap(), StringConfig {
+                id: u4::with(3),
+                delim: delim_from_str("~").unwrap(),
+                limit: Limit::MAX, // 1_048_576
+                multiline: false,
+                newline_unindent: false,
+                escape: None,
+            })
             .unwrap();
 
         let cfg = Config {
@@ -1283,8 +1290,9 @@ mod tests {
                 255
             );
 
-            // 2. Punct: 0 bytes fails TokenUndersize; 32 chars (including 32 * '🦀' = 128B) succeeds;
-            //    33 '+' chars (33B) and 33 '🦀' chars (132B) fail TokenOversize { len: 33, max: 32 }.
+            // 2. Punct: 0 bytes fails TokenUndersize; 32 chars (including 32 *
+            //    '🦀' = 128B) succeeds; 33 '+' chars (33B) and 33 '🦀' chars
+            //    (132B) fail TokenOversize { len: 33, max: 32 }.
             prefix[h..h + 2].copy_from_slice(&[0x20, 0]);
             assert_eq!(
                 decoder.decode(&prefix[..h + 2], &mut out[..], buf),
@@ -1338,7 +1346,8 @@ mod tests {
                 })
             );
 
-            // 3. String limit = 100 (u8 prefix): 100 succeeds, 101 fails TokenOversize.
+            // 3. String limit = 100 (u8 prefix): 100 succeeds, 101 fails
+            //    TokenOversize.
             prefix[h..h + 2].copy_from_slice(&[0x50, 100]);
             assert_eq!(
                 decoder
@@ -1374,7 +1383,8 @@ mod tests {
                 })
             );
 
-            // 4. String limit = 4096 (u16 LE prefix): 4096 succeeds, 4097 fails TokenOversize.
+            // 4. String limit = 4096 (u16 LE prefix): 4096 succeeds, 4097 fails
+            //    TokenOversize.
             prefix[h] = 0x51;
             prefix[h + 1..h + 3].copy_from_slice(&4096u16.to_le_bytes());
             assert_eq!(
@@ -1411,8 +1421,9 @@ mod tests {
                 })
             );
 
-            // 5. "20bit" string (1_048_575 B): 1_048_575 succeeds; 1_048_576 fails TokenOversize;
-            //    1_048_577 fails `read_raw_len::<MAX_TOKEN_LEN>()` Confinement::Oversize.
+            // 5. "20bit" string (1_048_575 B): 1_048_575 succeeds; 1_048_576
+            //    fails TokenOversize; 1_048_577 fails
+            //    `read_raw_len::<MAX_TOKEN_LEN>()` Confinement::Oversize.
             prefix[h..h + 4].copy_from_slice(&[0x52, 0xFF, 0xFF, 0x0F]); // 1_048_575
             assert_eq!(
                 decoder
@@ -1458,7 +1469,8 @@ mod tests {
                 )))
             );
 
-            // 6. Limit::MAX string (1 << 20 B) and Comment (1 << 20 B): 1 MiB succeeds, 1 MiB + 1 fails!
+            // 6. Limit::MAX string (1 << 20 B) and Comment (1 << 20 B): 1 MiB
+            //    succeeds, 1 MiB + 1 fails!
             prefix[h..h + 4].copy_from_slice(&[0x53, 0x00, 0x00, 0x10]); // 1_048_576
             assert_eq!(
                 decoder
@@ -1567,21 +1579,22 @@ mod tests {
 
             // 4. Token-smuggling / breakout payloads -> InvalidTokenPayload
             let invalid_payloads: &[&[u8]] = &[
-                &[0x10, 3, b'a', b'+', b'b'],             // Ident with Punct '+'
-                &[0x10, 3, b'a', b' ', b'b'],             // Ident with space
-                &[0x10, 3, b'a', b'\n', b'b'],            // Ident with enabled newline
-                &[0x20, 2, b'+', b'a'],                   // Punct with Ident 'a'
-                &[0x20, 1, b'_'],                         // Punct with '_' (classified as Ident)
-                &[0x20, 2, b'-', b'-'],                   // Punct smuggling `--` comment sentinel
-                &[0x20, 2, b'{', b'-'],                   // Punct smuggling `{-` comment sentinel
-                &[0x20, 1, b'\''],                        // Punct smuggling `'` string delimiter
-                &[0x31, 3, 0, 0, b'a', b'\n', b'b'],      // SingleLine comment containing '\n'
+                &[0x10, 3, b'a', b'+', b'b'],                   // Ident with Punct '+'
+                &[0x10, 3, b'a', b' ', b'b'],                   // Ident with space
+                &[0x10, 3, b'a', b'\n', b'b'],                  // Ident with enabled newline
+                &[0x20, 2, b'+', b'a'],                         // Punct with Ident 'a'
+                &[0x20, 1, b'_'],                               /* Punct with '_' (classified as
+                                                                 * Ident) */
+                &[0x20, 2, b'-', b'-'], // Punct smuggling `--` comment sentinel
+                &[0x20, 2, b'{', b'-'], // Punct smuggling `{-` comment sentinel
+                &[0x20, 1, b'\''],      // Punct smuggling `'` string delimiter
+                &[0x31, 3, 0, 0, b'a', b'\n', b'b'], // SingleLine comment containing '\n'
                 &[0x33, 4, 0, 0, b'a', b'\n', b'\r', b'b'], // DocSingleLine containing '\n\r'
                 &[0x32, 4, 0, 0, b'x', b'-', b'}', b'y'], // MultiLine comment containing `-}`
                 &[0x34, 5, 0, 0, b'x', b'-', b'-', b'}', b'y'], // DocMultiLine containing `--}`
-                &[0x50, 3, b'a', b'\n', b'b'],            // Single-line string containing '\n'
-                &[0x50, 3, b'a', b'\'', b'b'],            // Unescaped `'` inside single string
-                &[0x50, 2, b'a', b'\\'],                  // Dangling trailing `\` in single string
+                &[0x50, 3, b'a', b'\n', b'b'], // Single-line string containing '\n'
+                &[0x50, 3, b'a', b'\'', b'b'], // Unescaped `'` inside single string
+                &[0x50, 2, b'a', b'\\'], // Dangling trailing `\` in single string
                 &[0x52, 5, 0, 0, b'a', b'"', b'"', b'"', b'b'], // Unescaped `"""` in triple string
             ];
 
@@ -1594,10 +1607,13 @@ mod tests {
                 );
             }
 
-            // Verify escaped closing delimiters inside strings DO succeed (e.g. `"""end\""""` -> payload `end\"`)
+            // Verify escaped closing delimiters inside strings DO succeed (e.g.
+            // `"""end\""""` -> payload `end\"`)
             let mut writer = StrictWriter::buffer::<64>();
             writer = pt_cfg.header().strict_encode(writer).unwrap();
-            writer = Token::String { ty: u4::with(2) }.strict_encode(writer).unwrap();
+            writer = Token::String { ty: u4::with(2) }
+                .strict_encode(writer)
+                .unwrap();
             writer.write_raw_len::<MAX_TOKEN_LEN>(5).unwrap();
             writer.write_raw::<MAX_TOKEN_LEN>(b"end\\\"").unwrap();
             let cursor = writer.unbox().release();
@@ -1613,35 +1629,30 @@ mod tests {
                 Err(DecodeStreamError::Io(_))
             ));
 
-            // 16-char Unicode sentinel (`🦀` * 16) + multi-char escape (`''` over `'`) round-trip.
+            // 16-char Unicode sentinel (`🦀` * 16) + multi-char escape (`''`
+            // over `'`) round-trip.
             let sixteen_crabs = "🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀";
             let fifteen_crabs = "🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀";
             let mut uni_strings = StringRules::new();
             uni_strings
-                .insert(
-                    AsciiName::try_from_str("crab16").unwrap(),
-                    StringConfig {
-                        id: u4::with(7),
-                        delim: delim_from_str(sixteen_crabs).unwrap(),
-                        limit: Limit::BITS_8,
-                        multiline: false,
-                        newline_unindent: false,
-                        escape: None,
-                    },
-                )
+                .insert(AsciiName::try_from_str("crab16").unwrap(), StringConfig {
+                    id: u4::with(7),
+                    delim: delim_from_str(sixteen_crabs).unwrap(),
+                    limit: Limit::BITS_8,
+                    multiline: false,
+                    newline_unindent: false,
+                    escape: None,
+                })
                 .unwrap();
             uni_strings
-                .insert(
-                    AsciiName::try_from_str("prefix_quote").unwrap(),
-                    StringConfig {
-                        id: u4::with(1),
-                        delim: delim_from_str("'").unwrap(),
-                        limit: Limit::BITS_8,
-                        multiline: false,
-                        newline_unindent: false,
-                        escape: Some(delim_from_str("''").unwrap()),
-                    },
-                )
+                .insert(AsciiName::try_from_str("prefix_quote").unwrap(), StringConfig {
+                    id: u4::with(1),
+                    delim: delim_from_str("'").unwrap(),
+                    limit: Limit::BITS_8,
+                    multiline: false,
+                    newline_unindent: false,
+                    escape: Some(delim_from_str("''").unwrap()),
+                })
                 .unwrap();
             let uni_cfg = Config {
                 name: LangName::try_from_str("crab-lang").unwrap(),
@@ -1670,9 +1681,10 @@ mod tests {
         });
     }
 
-    /// Streams `4095` blocks of (`String(1 MiB)` + `Newline(1)`) plus one final `String` token
-    /// whose reconstructed output reaches exact `U32MAX` bytes (`4_294_967_295` B) while keeping
-    /// `.qlex` input strictly below `U32MAX`, plus `trailing` wire bytes.
+    /// Streams `4095` blocks of (`String(1 MiB)` + `Newline(1)`) plus one final
+    /// `String` token whose reconstructed output reaches exact `U32MAX` bytes
+    /// (`4_294_967_295` B) while keeping `.qlex` input strictly below `U32MAX`,
+    /// plus `trailing` wire bytes.
     struct ExactOutputStream<'a> {
         header: [u8; 8],
         pos: u64,
@@ -1768,9 +1780,9 @@ mod tests {
         }
     }
 
-    /// Streams a valid `.qlex` file whose total `.qlex` length is exact `U32MAX` bytes (plus
-    /// `trailing` bytes), using 1 MiB `#` single-line comments so output stays strictly below
-    /// `U32MAX`.
+    /// Streams a valid `.qlex` file whose total `.qlex` length is exact
+    /// `U32MAX` bytes (plus `trailing` bytes), using 1 MiB `#` single-line
+    /// comments so output stays strictly below `U32MAX`.
     struct ExactInputStream<'a> {
         header: [u8; 8],
         pos: u64,
@@ -1871,17 +1883,14 @@ mod tests {
     fn u32max_test_config() -> Config {
         let mut strings = StringRules::new();
         strings
-            .insert(
-                AsciiName::try_from_str("s").unwrap(),
-                StringConfig {
-                    id: u4::with(0),
-                    delim: delim_from_str("'''").unwrap(),
-                    limit: Limit::MAX,
-                    multiline: true,
-                    newline_unindent: false,
-                    escape: None,
-                },
-            )
+            .insert(AsciiName::try_from_str("s").unwrap(), StringConfig {
+                id: u4::with(0),
+                delim: delim_from_str("'''").unwrap(),
+                limit: Limit::MAX,
+                multiline: true,
+                newline_unindent: false,
+                escape: None,
+            })
             .unwrap();
         Config {
             name: LangName::try_from_str("a").unwrap(),

@@ -1,0 +1,146 @@
+# Configuration and lexical rules
+
+[Developer guide](README.md) · [Rust API](library.md) · [Wire format](wire-format.md)
+
+A `Config` defines one language. The CLI loads it from TOML. Rust callers
+can build the same [configuration types](../src/config.rs) directly.
+
+## Define a language
+
+This complete example recognizes line comments, block comments and quoted
+strings. The [ParselTongue configuration](../parseltongue.toml) also uses
+documentation comments and several overlapping string delimiters.
+
+```toml
+name = "MiniQuotes"
+version = { major = 1, minor = 0, patch = 0 }
+
+[whitespace]
+lf = true
+crlf = true
+tab = { spaces = 4, join = false }
+
+[strings]
+quoted = { id = 0, delim = '"', limit = 4096, escape = "\\" }
+
+[comments]
+singleline = "#"
+multiline = { start = "/*", end = "*/" }
+```
+
+`name`, `version` and `whitespace` are required. `strings` and `comments`
+default to empty. Unknown fields in configuration structs cause a parse error.
+
+| Field | Constraints |
+| --- | --- |
+| `name` | 1–255 graphic ASCII bytes. `c++` is valid. Spaces, control characters and non-ASCII characters are rejected. |
+| `version` | `major`, `minor` and `patch` each fit in a `u16`. |
+| `strings.<name>` | Up to 16 rules. Keys contain 1–64 graphic ASCII bytes. |
+| Delimiters, comment markers and escape prefixes | Each contains 1–16 Unicode scalar values and at most 64 UTF-8 bytes. |
+
+Parsing checks individual field types and bounds. Call `Config::validate()`
+to check the rules together, or construct a `Lexer` or `Decoder` to validate
+and use them in one step. Both constructors reject duplicate string IDs and
+duplicate top-level markers, including collisions with active whitespace.
+
+## How a token starts
+
+A sentinel is a character sequence that starts a token or has a special
+meaning inside one. The lexer checks the longest matching top-level sentinel
+at each position, including within runs of identifiers or punctuation. In
+ParselTongue, `---` wins over `--`, and `foo--note` splits into the identifier
+`foo` and a line comment containing `note`.
+
+When no sentinel matches, ASCII punctuation except `_` and Unicode punctuation
+and symbols (categories `P*` and `S*`) form punctuation runs. Other characters
+form identifier runs, including digits and `_`. For example, `λ_2+=1` gives
+`λ_2`, `+=` and `1`. The classifier uses the table identified by
+`qlex::UNICODE_VERSION`. It does not apply a general Unicode whitespace rule.
+
+Runs must fit in a single token. An identifier can occupy 255 UTF-8 bytes,
+punctuation can contain 32 Unicode scalars, and a whitespace count can reach
+255. Longer runs fail. Two consecutive tokens with the same wire tag also
+fail, even when both are short. ParselTongue rejects `'a''b'` but accepts
+`'a'"b"` because the second string uses a different rule ID.
+
+## Whitespace and reconstruction
+
+| TOML field | If omitted | Effect |
+| --- | --- | --- |
+| `lf`, `cr`, `lfcr`, `crlf` | Each defaults to `false` | Enable `\n`, `\r`, `\n\r` or `\r\n` independently. |
+| `tab` | `{ spaces = 4, join = false }` | When supplying the table, include `spaces`. `join` is optional. |
+| `tab.join` | `false` | Keep tab runs separate. With `true`, expand each tab by `spaces` and merge with adjacent spaces. |
+
+An empty TOML `[whitespace]` table leaves every newline disabled. In Rust,
+`WhitespaceConfig::default()` enables LF. Set the flags explicitly when
+comparing a Rust configuration with TOML.
+
+The lexer matches two-character line endings first, then counts adjacent
+enabled endings in one token. The decoder uses the first enabled entry in
+this order for **every** reconstructed newline.
+
+1. LF (`\n`)
+2. CR–LF (`\r\n`)
+3. LF–CR (`\n\r`)
+4. CR (`\r`)
+
+ParselTongue enables LF, CR and LF–CR. Its `\n\r` counts once, while `\r\n`
+counts twice. With four-column joined tabs, two spaces, a tab and one more
+space produce seven spaces. The 255-count limit applies after expansion.
+
+## Strings
+
+Each rule requires a unique `id` from 0 to 15, a shared opening and closing
+`delim` and a payload `limit`. The rule key is for lookup. Only the ID goes
+into the tag, so reordering entries leaves the mapping intact.
+
+| Option | Default | Behavior |
+| --- | --- | --- |
+| `multiline` | `false` | An enabled newline inside the string is an error unless this is true. |
+| `escape` | Absent | Preserve the prefix and the next Unicode scalar verbatim. The escaped scalar cannot close the string. |
+| `newline-unindent` | `false` | Remove common indentation after the first enabled line ending. |
+
+An escape prefix must differ from the rule's delimiter. If both match at
+one position, the longer match wins. Escaping a newline does not make it
+valid in a single-line rule.
+
+### Byte limits
+
+An integer specifies the exact maximum payload size in bytes, from 1 through
+1,048,576 inclusive. A shortcut `"Nbit"` with `N` from 1 through 20 means
+`(1 << N) - 1`. Serde writes the numeric value when serializing a `Limit`.
+
+| TOML value | Maximum bytes | Length prefix |
+| --- | ---: | ---: |
+| `"8bit"` | 255 | 1 byte |
+| `4096` | 4,096 | 2 bytes |
+| `"16bit"` | 65,535 | 2 bytes |
+| `"20bit"` | 1,048,575 | 3 bytes |
+| `1048576` | 1,048,576 | 3 bytes |
+
+Use `1048576` or `Limit::MAX` for a full 1 MiB. A `"24bit"` shortcut is invalid.
+Outer delimiters do not count toward the limit. Escape sequences do.
+
+### Removing indentation
+
+With `newline-unindent = true`, the first line stays intact. The lexer finds
+the minimum indentation of subsequent nonblank lines, then removes up to
+that many columns from each subsequent line. Each tab counts as `tab.spaces`
+columns even when `tab.join` is false. If the cut falls inside a tab, the
+remaining columns become spaces.
+
+For example, with a tab width of four, `header\n     a\n\t\tb` becomes
+`header\na\n   b`. The raw and transformed payloads must both fit the rule's
+limit. Unindenting requires an enabled newline. Unindenting and joining tabs
+both require a nonzero tab width.
+
+## Comments
+
+`singleline` and `doc-singleline` take a prefix. The payload ends at EOF or
+just before the next enabled line ending. `multiline` and `doc-multiline`
+take `{ start, end }` pairs. The first matching end marker closes the comment.
+Nested opening markers are ordinary content.
+
+Each comment can hold up to 1 MiB of UTF-8 excluding its markers. Within
+comment and string payloads, tabs and line endings are preserved except for
+the explicit string indentation transformation.

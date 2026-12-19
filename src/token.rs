@@ -4,10 +4,7 @@ use core::num::NonZeroU8;
 
 use amplify::io::{ConfinedIoError, IoError};
 use amplify::num::u4;
-use strict_encoding::{
-    DecodeError, MaxLen, ReadRaw, StrictDecode, StrictDeserialize, StrictEncode, StrictSerialize,
-    WriteRaw,
-};
+use strict_encoding::{DecodeError, ReadRaw, StrictDecode, StrictEncode, WriteRaw};
 
 /// Lexical token wire descriptor.
 ///
@@ -171,11 +168,6 @@ impl StrictDecode for Comment {
     }
 }
 
-impl StrictSerialize for Comment {
-    type MaxLen = MaxLen<1>;
-}
-impl StrictDeserialize for Comment {}
-
 impl StrictEncode for Whitespace {
     #[inline]
     fn strict_encode<W: WriteRaw>(&self, mut writer: W) -> Result<W, IoError> {
@@ -206,11 +198,6 @@ impl StrictDecode for Whitespace {
         }
     }
 }
-
-impl StrictSerialize for Whitespace {
-    type MaxLen = MaxLen<2>;
-}
-impl StrictDeserialize for Whitespace {}
 
 impl StrictEncode for Token {
     #[inline]
@@ -261,36 +248,24 @@ impl StrictDecode for Token {
     }
 }
 
-impl StrictSerialize for Token {
-    type MaxLen = MaxLen<2>;
-}
-impl StrictDeserialize for Token {}
-
 #[cfg(test)]
 mod tests {
     use amplify::num::u4;
-    use strict_encoding::{
-        DecodeError, DeserializeError, StrictDecode, StrictDeserialize, StrictEncode,
-        StrictReader, StrictSerialize, StrictWriter,
-    };
+    use strict_encoding::{DecodeError, StrictDecode, StrictEncode, StrictReader, StrictWriter};
 
     use super::{Comment, Token, Whitespace};
 
+    fn strict_encoded<const N: usize>(value: &impl StrictEncode) -> ([u8; N], usize) {
+        let writer = value.strict_encode(StrictWriter::buffer::<N>()).unwrap();
+        let cursor = writer.unbox().release();
+        let written = usize::try_from(cursor.position()).unwrap();
+        (cursor.into_inner(), written)
+    }
+
     fn assert_token_wire(token: Token, expected: &[u8]) {
-        let mut buf = [0u8; 4];
-        let written = token.strict_serialize_to_slice(&mut buf).unwrap();
+        let (buf, written) = strict_encoded::<4>(&token);
         assert_eq!(&buf[..written], expected);
         assert_eq!(buf[0], token.tag_byte());
-
-        // Round-trip via whole-slice StrictDeserialize.
-        let decoded = Token::from_strict_serialized_slice(&buf[..written]).unwrap();
-        assert_eq!(decoded, token);
-
-        // Round-trip via StrictWriter::buffer + StrictReader::in_memory (no_alloc path).
-        let writer = token.strict_encode(StrictWriter::buffer::<4>()).unwrap();
-        let cursor = writer.unbox().release();
-        let pos = usize::try_from(cursor.position()).unwrap();
-        assert_eq!(&cursor.into_inner()[..pos], expected);
 
         let mut reader = StrictReader::in_memory::<4>(expected);
         assert_eq!(Token::strict_decode(&mut reader).unwrap(), token);
@@ -365,7 +340,9 @@ mod tests {
                 } else {
                     core::slice::from_ref(&byte)
                 };
-                assert!(Token::from_strict_serialized_slice(sample).is_ok());
+                let mut reader = StrictReader::in_memory::<4>(sample);
+                assert!(Token::strict_decode(&mut reader).is_ok());
+                assert!(reader.into_cursor().is_eof());
             } else {
                 let mut reader = StrictReader::in_memory::<4>([byte, 1]);
                 assert_eq!(
@@ -384,10 +361,8 @@ mod tests {
             (0x43u8, Whitespace::Tabs(0)),
         ] {
             // Decode rejects 0 count with ZeroNatural.
-            assert_eq!(
-                Token::from_strict_serialized_slice(&[tag, 0x00]),
-                Err(DeserializeError::Decode(DecodeError::ZeroNatural))
-            );
+            let mut reader = StrictReader::in_memory::<2>([tag, 0x00]);
+            assert_eq!(Token::strict_decode(&mut reader), Err(DecodeError::ZeroNatural));
 
             // Decode rejects missing count byte with UnexpectedEof Io error.
             let mut reader = StrictReader::in_memory::<2>([tag]);
@@ -397,9 +372,10 @@ mod tests {
             ));
 
             // Encode rejects 0 count so invalid wire bytes can never be emitted.
-            let mut buf = [0u8; 4];
-            assert!(Token::Whitespace(zero_ws).strict_serialize_to_slice(&mut buf).is_err());
-            assert!(zero_ws.strict_serialize_to_slice(&mut buf).is_err());
+            assert!(Token::Whitespace(zero_ws)
+                .strict_encode(StrictWriter::buffer::<4>())
+                .is_err());
+            assert!(zero_ws.strict_encode(StrictWriter::buffer::<4>()).is_err());
         }
     }
 
@@ -411,17 +387,17 @@ mod tests {
             (3, Comment::DocSingleLine),
             (4, Comment::DocMultiLine),
         ] {
-            let mut buf = [0u8; 2];
-            let n = c.strict_serialize_to_slice(&mut buf).unwrap();
+            let (buf, n) = strict_encoded::<2>(&c);
             assert_eq!(&buf[..n], &[idx]);
-            assert_eq!(Comment::from_strict_serialized_slice(&buf[..n]).unwrap(), c);
+            let mut reader = StrictReader::in_memory::<2>(&buf[..n]);
+            assert_eq!(Comment::strict_decode(&mut reader).unwrap(), c);
+            assert!(reader.into_cursor().is_eof());
         }
         for bad in [0u8, 5, 0x31, 0xFF] {
+            let mut reader = StrictReader::in_memory::<2>([bad]);
             assert_eq!(
-                Comment::from_strict_serialized_slice(&[bad]),
-                Err(DeserializeError::Decode(DecodeError::EnumTagNotKnown(
-                    "Comment", bad
-                )))
+                Comment::strict_decode(&mut reader),
+                Err(DecodeError::EnumTagNotKnown("Comment", bad))
             );
         }
 
@@ -430,27 +406,21 @@ mod tests {
             (2, Whitespace::Spaces(16)),
             (3, Whitespace::Tabs(255)),
         ] {
-            let mut buf = [0u8; 2];
-            let n = ws.strict_serialize_to_slice(&mut buf).unwrap();
+            let (buf, n) = strict_encoded::<2>(&ws);
             assert_eq!(&buf[..n], &[idx, ws.count()]);
-            assert_eq!(
-                Whitespace::from_strict_serialized_slice(&buf[..n]).unwrap(),
-                ws
-            );
+            let mut reader = StrictReader::in_memory::<2>(&buf[..n]);
+            assert_eq!(Whitespace::strict_decode(&mut reader).unwrap(), ws);
+            assert!(reader.into_cursor().is_eof());
         }
         for bad in [0u8, 4, 0x41, 0xFF] {
+            let mut reader = StrictReader::in_memory::<2>([bad, 1]);
             assert_eq!(
-                Whitespace::from_strict_serialized_slice(&[bad, 1]),
-                Err(DeserializeError::Decode(DecodeError::EnumTagNotKnown(
-                    "Whitespace",
-                    bad
-                )))
+                Whitespace::strict_decode(&mut reader),
+                Err(DecodeError::EnumTagNotKnown("Whitespace", bad))
             );
         }
-        assert_eq!(
-            Whitespace::from_strict_serialized_slice(&[2, 0]),
-            Err(DeserializeError::Decode(DecodeError::ZeroNatural))
-        );
+        let mut reader = StrictReader::in_memory::<2>([2, 0]);
+        assert_eq!(Whitespace::strict_decode(&mut reader), Err(DecodeError::ZeroNatural));
     }
 
     #[test]

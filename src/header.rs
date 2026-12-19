@@ -1,4 +1,5 @@
-//! Confined graphic-ASCII language names, semantic versions, and `.qlex` stream headers.
+//! Confined graphic-ASCII language names, semantic versions, and `.qlex` stream
+//! headers.
 
 use core::borrow::Borrow;
 #[cfg(feature = "serde")]
@@ -7,21 +8,19 @@ use core::ops::Deref;
 use core::str::FromStr;
 
 use amplify::ascii::{AsciiChar, AsciiCharset, AsciiPrintable, AsciiStr, InvalidAsciiChar};
-use amplify::confined::{self, Confined, HeaplessString, heapless, U8MAX};
+use amplify::confined::{self, Confined, HeaplessString, U8MAX, heapless};
 use amplify::io::IoError;
-use strict_encoding::{
-    DecodeError, MaxLen, ReadRaw, StrictDecode, StrictDeserialize, StrictEncode, StrictSerialize,
-    WriteRaw,
-};
+use strict_encoding::{DecodeError, ReadRaw, StrictDecode, StrictEncode, WriteRaw};
 
 use crate::error::AsciiNameError;
 
-/// Canonical charset identifier reported in [`InvalidAsciiChar::Disallowed`] for [`AsciiGraphic`]
-/// and [`AsciiName`].
+/// Canonical charset identifier reported in [`InvalidAsciiChar::Disallowed`]
+/// for [`AsciiGraphic`] and [`AsciiName`].
 pub const CHARSET_ASCII_GRAPHIC: &str = "AsciiGraphic";
 
-/// Graphic 7-bit ASCII character set (`0x21..=0x7E`: ASCII alphanumeric + punctuation, excluding
-/// space `0x20` and control bytes `0x00..=0x1F`, `0x7F`).
+/// Graphic 7-bit ASCII character set (`0x21..=0x7E`: ASCII alphanumeric +
+/// punctuation, excluding space `0x20` and control bytes `0x00..=0x1F`,
+/// `0x7F`).
 ///
 /// Defaults to [`AsciiGraphic::A`] (`0x41`).
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default, Display)]
@@ -236,33 +235,23 @@ impl AsciiGraphic {
     };
 
     #[inline]
-    const fn fmt_char(&self) -> char {
-        (*self as u8) as char
-    }
+    const fn fmt_char(&self) -> char { (*self as u8) as char }
 
     /// Returns `true` if `byte` belongs to `0x21..=0x7E`.
     #[inline]
-    pub const fn contains(byte: u8) -> bool {
-        byte < 128 && Self::ALLOWED[byte as usize]
-    }
+    pub const fn contains(byte: u8) -> bool { byte < 128 && Self::ALLOWED[byte as usize] }
 
     /// Returns `true` if `ch` belongs to `0x21..=0x7E`.
     #[inline]
-    pub const fn contains_char(ch: char) -> bool {
-        ch.is_ascii() && Self::ALLOWED[ch as usize]
-    }
+    pub const fn contains_char(ch: char) -> bool { ch.is_ascii() && Self::ALLOWED[ch as usize] }
 
     /// Returns the underlying 7-bit ASCII byte (`0x21..=0x7E`).
     #[inline]
-    pub const fn as_byte(self) -> u8 {
-        self as u8
-    }
+    pub const fn as_byte(self) -> u8 { self as u8 }
 
     /// Returns this character as a Rust `char`.
     #[inline]
-    pub const fn as_char(self) -> char {
-        (self as u8) as char
-    }
+    pub const fn as_char(self) -> char { (self as u8) as char }
 
     /// Widens `self` infallibly into an unrestricted [`AsciiChar`].
     #[inline]
@@ -393,7 +382,8 @@ impl AsciiGraphic {
         })
     }
 
-    /// Converts a Rust `char` into [`AsciiGraphic`] if it lies in `0x21..=0x7E`.
+    /// Converts a Rust `char` into [`AsciiGraphic`] if it lies in
+    /// `0x21..=0x7E`.
     #[inline]
     pub const fn from_char(ch: char) -> Result<Self, InvalidAsciiChar> {
         if ch.is_ascii() {
@@ -403,7 +393,8 @@ impl AsciiGraphic {
         }
     }
 
-    /// Converts an [`AsciiChar`] into [`AsciiGraphic`] if it lies in `0x21..=0x7E`.
+    /// Converts an [`AsciiChar`] into [`AsciiGraphic`] if it lies in
+    /// `0x21..=0x7E`.
     #[inline]
     pub const fn from_ascii_char(ch: AsciiChar) -> Result<Self, InvalidAsciiChar> {
         Self::from_byte(ch.as_byte())
@@ -412,57 +403,43 @@ impl AsciiGraphic {
 
 impl From<AsciiGraphic> for u8 {
     #[inline]
-    fn from(ch: AsciiGraphic) -> Self {
-        ch as u8
-    }
+    fn from(ch: AsciiGraphic) -> Self { ch as u8 }
 }
 
 impl From<AsciiGraphic> for char {
     #[inline]
-    fn from(ch: AsciiGraphic) -> Self {
-        (ch as u8) as char
-    }
+    fn from(ch: AsciiGraphic) -> Self { (ch as u8) as char }
 }
 
 impl From<AsciiGraphic> for AsciiChar {
     #[inline]
-    fn from(ch: AsciiGraphic) -> Self {
-        ch.to_ascii_char()
-    }
+    fn from(ch: AsciiGraphic) -> Self { ch.to_ascii_char() }
 }
 
 impl From<AsciiGraphic> for AsciiPrintable {
     #[inline]
-    fn from(ch: AsciiGraphic) -> Self {
-        ch.to_printable()
-    }
+    fn from(ch: AsciiGraphic) -> Self { ch.to_printable() }
 }
 
 impl TryFrom<u8> for AsciiGraphic {
     type Error = InvalidAsciiChar;
 
     #[inline]
-    fn try_from(value: u8) -> Result<Self, Self::Error> {
-        Self::from_byte(value)
-    }
+    fn try_from(value: u8) -> Result<Self, Self::Error> { Self::from_byte(value) }
 }
 
 impl TryFrom<char> for AsciiGraphic {
     type Error = InvalidAsciiChar;
 
     #[inline]
-    fn try_from(value: char) -> Result<Self, Self::Error> {
-        Self::from_char(value)
-    }
+    fn try_from(value: char) -> Result<Self, Self::Error> { Self::from_char(value) }
 }
 
 impl TryFrom<AsciiChar> for AsciiGraphic {
     type Error = InvalidAsciiChar;
 
     #[inline]
-    fn try_from(value: AsciiChar) -> Result<Self, Self::Error> {
-        Self::from_ascii_char(value)
-    }
+    fn try_from(value: AsciiChar) -> Result<Self, Self::Error> { Self::from_ascii_char(value) }
 }
 
 impl AsciiCharset for AsciiGraphic {
@@ -470,22 +447,20 @@ impl AsciiCharset for AsciiGraphic {
     const ALLOWED: [bool; 128] = Self::ALLOWED;
 }
 
-/// Returns `true` if `b` is an ASCII alphanumeric or ASCII punctuation byte (`0x21..=0x7E`),
-/// excluding ASCII whitespace (`0x20`), control bytes (`0x00..=0x1F`, `0x7F`), and non-ASCII
-/// bytes (`0x80..=0xFF`).
+/// Returns `true` if `b` is an ASCII alphanumeric or ASCII punctuation byte
+/// (`0x21..=0x7E`), excluding ASCII whitespace (`0x20`), control bytes
+/// (`0x00..=0x1F`, `0x7F`), and non-ASCII bytes (`0x80..=0xFF`).
 #[inline]
-pub const fn is_ascii_graphic_byte(b: u8) -> bool {
-    AsciiGraphic::contains(b)
-}
+pub const fn is_ascii_graphic_byte(b: u8) -> bool { AsciiGraphic::contains(b) }
 
-/// Confined ASCII alphanumeric + punctuation string (`0x21..=0x7E`, `1..=MAX` bytes, where
-/// `1 <= MAX <= 255`).
+/// Confined ASCII alphanumeric + punctuation string (`0x21..=0x7E`, `1..=MAX`
+/// bytes, where `1 <= MAX <= 255`).
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Display)]
 #[display(inner)]
 pub struct AsciiName<const MAX: usize = { U8MAX }>(HeaplessString<MAX, 1, MAX, u8>);
 
-/// Language name confined to `1..=255` (`1..=U8MAX`) ASCII alphanumeric and punctuation characters
-/// (`0x21..=0x7E`).
+/// Language name confined to `1..=255` (`1..=U8MAX`) ASCII alphanumeric and
+/// punctuation characters (`0x21..=0x7E`).
 pub type LangName = AsciiName<{ U8MAX }>;
 
 impl<const MAX: usize> AsciiName<MAX> {
@@ -496,8 +471,9 @@ impl<const MAX: usize> AsciiName<MAX> {
         );
     };
 
-    /// Constructs an [`AsciiName`] from a pre-validated [`AsciiStr<'_, AsciiGraphic>`], enforcing
-    /// only the `1..=MAX` length bound without heap allocation.
+    /// Constructs an [`AsciiName`] from a pre-validated [`AsciiStr<'_,
+    /// AsciiGraphic>`], enforcing only the `1..=MAX` length bound without heap
+    /// allocation.
     pub fn from_ascii_str(s: AsciiStr<'_, AsciiGraphic>) -> Result<Self, AsciiNameError> {
         let () = Self::ASSERT_BOUNDS;
         if s.is_empty() {
@@ -518,7 +494,8 @@ impl<const MAX: usize> AsciiName<MAX> {
         Ok(Self(confined))
     }
 
-    /// Validates and constructs an [`AsciiName`] from a UTF-8 `&str` without heap allocation.
+    /// Validates and constructs an [`AsciiName`] from a UTF-8 `&str` without
+    /// heap allocation.
     #[inline]
     pub fn try_from_str(s: &str) -> Result<Self, AsciiNameError> {
         let () = Self::ASSERT_BOUNDS;
@@ -529,8 +506,8 @@ impl<const MAX: usize> AsciiName<MAX> {
         Self::from_ascii_str(ascii)
     }
 
-    /// Validates and constructs an [`AsciiName`] from raw ASCII bytes `&[u8]` without heap
-    /// allocation.
+    /// Validates and constructs an [`AsciiName`] from raw ASCII bytes `&[u8]`
+    /// without heap allocation.
     #[inline]
     pub fn try_from_bytes(bytes: &[u8]) -> Result<Self, AsciiNameError> {
         let () = Self::ASSERT_BOUNDS;
@@ -543,15 +520,11 @@ impl<const MAX: usize> AsciiName<MAX> {
 
     /// Returns the name as a `&str`.
     #[inline]
-    pub fn as_str(&self) -> &str {
-        self.0.as_str()
-    }
+    pub fn as_str(&self) -> &str { self.0.as_str() }
 
     /// Returns the name as a raw ASCII byte slice `&[u8]`.
     #[inline]
-    pub fn as_bytes(&self) -> &[u8] {
-        self.0.as_bytes()
-    }
+    pub fn as_bytes(&self) -> &[u8] { self.0.as_bytes() }
 
     /// Borrows the name as a validated [`AsciiStr<'_, AsciiGraphic>`].
     #[inline]
@@ -567,66 +540,50 @@ impl<const MAX: usize> AsciiName<MAX> {
 
     /// Returns the length of this name in bytes / ASCII characters (`1..=MAX`).
     #[inline]
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
+    pub fn len(&self) -> usize { self.0.len() }
 
-    /// Always returns `false`, as [`AsciiName`] is confined to at least 1 character.
+    /// Always returns `false`, as [`AsciiName`] is confined to at least 1
+    /// character.
     #[inline]
-    pub const fn is_empty(&self) -> bool {
-        false
-    }
+    pub const fn is_empty(&self) -> bool { false }
 
     /// Borrows the underlying confined [`HeaplessString`].
     #[inline]
-    pub const fn as_confined(&self) -> &HeaplessString<MAX, 1, MAX, u8> {
-        &self.0
-    }
+    pub const fn as_confined(&self) -> &HeaplessString<MAX, 1, MAX, u8> { &self.0 }
 
-    /// Consumes this [`AsciiName`] and returns the underlying confined [`HeaplessString`].
+    /// Consumes this [`AsciiName`] and returns the underlying confined
+    /// [`HeaplessString`].
     #[inline]
-    pub fn into_inner(self) -> HeaplessString<MAX, 1, MAX, u8> {
-        self.0
-    }
+    pub fn into_inner(self) -> HeaplessString<MAX, 1, MAX, u8> { self.0 }
 }
 
 impl<const MAX: usize> Deref for AsciiName<MAX> {
     type Target = str;
 
     #[inline]
-    fn deref(&self) -> &Self::Target {
-        self.0.as_str()
-    }
+    fn deref(&self) -> &Self::Target { self.0.as_str() }
 }
 
 impl<const MAX: usize> AsRef<str> for AsciiName<MAX> {
     #[inline]
-    fn as_ref(&self) -> &str {
-        self.0.as_str()
-    }
+    fn as_ref(&self) -> &str { self.0.as_str() }
 }
 
 impl<const MAX: usize> AsRef<[u8]> for AsciiName<MAX> {
     #[inline]
-    fn as_ref(&self) -> &[u8] {
-        self.0.as_bytes()
-    }
+    fn as_ref(&self) -> &[u8] { self.0.as_bytes() }
 }
 
 impl<const MAX: usize> Borrow<str> for AsciiName<MAX> {
     #[inline]
-    fn borrow(&self) -> &str {
-        self.0.as_str()
-    }
+    fn borrow(&self) -> &str { self.0.as_str() }
 }
 
 impl<const MAX: usize> FromStr for AsciiName<MAX> {
     type Err = AsciiNameError;
 
     #[inline]
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::try_from_str(s)
-    }
+    fn from_str(s: &str) -> Result<Self, Self::Err> { Self::try_from_str(s) }
 }
 
 impl<const MAX: usize> TryFrom<AsciiStr<'_, AsciiGraphic>> for AsciiName<MAX> {
@@ -642,28 +599,24 @@ impl<const MAX: usize> TryFrom<&[u8]> for AsciiName<MAX> {
     type Error = AsciiNameError;
 
     #[inline]
-    fn try_from(value: &[u8]) -> Result<Self, Self::Error> {
-        Self::try_from_bytes(value)
-    }
+    fn try_from(value: &[u8]) -> Result<Self, Self::Error> { Self::try_from_bytes(value) }
 }
 
 amplify::stringly::impl_try_from_stringly_standard!(LangName);
 amplify::stringly::impl_into_stringly_standard!(LangName);
-amplify::stringly::impl_try_from_stringly_standard!(AsciiName<{ crate::config::MAX_RULE_NAME_LEN }>);
+amplify::stringly::impl_try_from_stringly_standard!(
+    AsciiName<{ crate::config::MAX_RULE_NAME_LEN }>
+);
 amplify::stringly::impl_into_stringly_standard!(AsciiName<{ crate::config::MAX_RULE_NAME_LEN }>);
 
 impl<const MAX: usize> PartialEq<str> for AsciiName<MAX> {
     #[inline]
-    fn eq(&self, other: &str) -> bool {
-        self.0.as_str() == other
-    }
+    fn eq(&self, other: &str) -> bool { self.0.as_str() == other }
 }
 
 impl<const MAX: usize> PartialEq<&str> for AsciiName<MAX> {
     #[inline]
-    fn eq(&self, other: &&str) -> bool {
-        self.0.as_str() == *other
-    }
+    fn eq(&self, other: &&str) -> bool { self.0.as_str() == *other }
 }
 
 impl<const MAX: usize> StrictEncode for AsciiName<MAX> {
@@ -686,11 +639,6 @@ impl<const MAX: usize> StrictDecode for AsciiName<MAX> {
         Self::try_from_bytes(&buf[..len]).map_err(DecodeError::from)
     }
 }
-
-impl<const MAX: usize> StrictSerialize for AsciiName<MAX> {
-    type MaxLen = MaxLen<256>;
-}
-impl<const MAX: usize> StrictDeserialize for AsciiName<MAX> {}
 
 #[cfg(feature = "serde")]
 impl<const MAX: usize> serde::Serialize for AsciiName<MAX> {
@@ -731,26 +679,11 @@ impl<'de, const MAX: usize> serde::Deserialize<'de> for AsciiName<MAX> {
 }
 
 /// Semantic language specification version (`major.minor.patch`).
-#[derive(
-    Copy,
-    Clone,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Debug,
-    Display,
-    Getters,
-    StrictEncode,
-    StrictDecode,
-    StrictSerialize,
-    StrictDeserialize
-)]
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Display, Getters)]
+#[derive(StrictEncode, StrictDecode)]
 #[display("{major}.{minor}.{patch}")]
 #[getter(as_copy)]
-#[strict_type(max_len = 6)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct Version {
     /// Major version component.
@@ -774,23 +707,9 @@ impl Version {
 }
 
 /// Binary header written at offset `0` of every `.qlex` stream.
-#[derive(
-    Clone,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Debug,
-    Display,
-    Getters,
-    StrictEncode,
-    StrictDecode,
-    StrictSerialize,
-    StrictDeserialize
-)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Display, Getters)]
+#[derive(StrictEncode, StrictDecode)]
 #[display("{name} v{version}")]
-#[strict_type(max_len = 262)]
 pub struct QlexHeader {
     /// Strict-encoded graphic-ASCII language name (`1..=255` bytes).
     pub name: LangName,
@@ -802,23 +721,17 @@ pub struct QlexHeader {
 impl QlexHeader {
     /// Constructs a new [`QlexHeader`].
     #[inline]
-    pub const fn new(name: LangName, version: Version) -> Self {
-        Self { name, version }
-    }
+    pub const fn new(name: LangName, version: Version) -> Self { Self { name, version } }
 }
 
 #[cfg(test)]
 mod tests {
     use amplify::ascii::{AsciiChar, AsciiError, InvalidAsciiChar};
     use amplify::confined::{self, U8MAX};
-    use strict_encoding::{
-        DecodeError, DeserializeError, StrictDecode, StrictDeserialize, StrictEncode,
-        StrictReader, StrictSerialize, StrictWriter,
-    };
 
     use super::{
-        is_ascii_graphic_byte, AsciiGraphic, AsciiName, LangName, QlexHeader, Version,
-        CHARSET_ASCII_GRAPHIC,
+        AsciiGraphic, AsciiName, CHARSET_ASCII_GRAPHIC, LangName, QlexHeader, Version,
+        is_ascii_graphic_byte,
     };
     use crate::error::AsciiNameError;
 
@@ -843,10 +756,7 @@ mod tests {
                 assert!(AsciiGraphic::try_from(b).is_err());
             }
         }
-        assert_eq!(
-            AsciiGraphic::try_from('λ'),
-            Err(InvalidAsciiChar::NonAsciiChar('λ'))
-        );
+        assert_eq!(AsciiGraphic::try_from('λ'), Err(InvalidAsciiChar::NonAsciiChar('λ')));
     }
 
     #[test]
@@ -906,10 +816,7 @@ mod tests {
             let owned = String::from(name.clone());
             assert_eq!(owned, "ParselTongue");
             assert_eq!(LangName::try_from(owned).unwrap(), name);
-            assert_eq!(
-                LangName::try_from(Cow::<'_, str>::Borrowed("ParselTongue")).unwrap(),
-                name
-            );
+            assert_eq!(LangName::try_from(Cow::<'_, str>::Borrowed("ParselTongue")).unwrap(), name);
             let boxed: Box<str> = Box::from(rule_name.clone());
             assert_eq!(&*boxed, "tripple");
             assert_eq!(AsciiName::<64>::try_from(boxed).unwrap(), rule_name);
@@ -966,10 +873,7 @@ mod tests {
         // Empty string
         assert_eq!(
             LangName::try_from_str(""),
-            Err(AsciiNameError::Confinement(confined::Error::Undersize {
-                len: 0,
-                min_len: 1,
-            }))
+            Err(AsciiNameError::Confinement(confined::Error::Undersize { len: 0, min_len: 1 }))
         );
 
         // Spaces anywhere
@@ -1030,106 +934,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn qlex_header_parseltongue_exact_wire_bytes_and_roundtrip() {
-        let header = QlexHeader::new(
-            "ParselTongue".parse().unwrap(),
-            Version::new(1, 0, 0),
-        );
-
-        let expected: &[u8] = &[
-            12, // u8 length of "ParselTongue"
-            b'P', b'a', b'r', b's', b'e', b'l', b'T', b'o', b'n', b'g', b'u', b'e',
-            0x01, 0x00, // major = 1 (u16 LE)
-            0x00, 0x00, // minor = 0 (u16 LE)
-            0x00, 0x00, // patch = 0 (u16 LE)
-        ];
-
-        let mut buf = [0u8; 32];
-        let written = header.strict_serialize_to_slice(&mut buf).unwrap();
-        assert_eq!(&buf[..written], expected);
-
-        let decoded = QlexHeader::from_strict_serialized_slice(&buf[..written]).unwrap();
-        assert_eq!(decoded, header);
-
-        // Verify StrictEncode directly on StrictWriter::buffer (no_alloc path).
-        let writer = header.strict_encode(StrictWriter::buffer::<32>()).unwrap();
-        let cursor = writer.unbox().release();
-        let pos = usize::try_from(cursor.position()).unwrap();
-        assert_eq!(&cursor.into_inner()[..pos], expected);
-
-        // Also test multi-byte LE version fields and stream trailing-bytes preservation.
-        let header2 = QlexHeader::new("c++".parse().unwrap(), Version::new(0x0102, 0x0304, 0x0506));
-        let mut stream_buf = [0u8; 16];
-        let hdr_len = header2.strict_serialize_to_slice(&mut stream_buf).unwrap();
-        assert_eq!(
-            &stream_buf[..hdr_len],
-            &[3, b'c', b'+', b'+', 0x02, 0x01, 0x04, 0x03, 0x06, 0x05]
-        );
-        // Append a trailing Token::Ident (0x10) and ensure QlexHeader::strict_decode leaves it.
-        stream_buf[hdr_len] = 0x10;
-        let mut reader = StrictReader::in_memory::<16>(&stream_buf[..=hdr_len]);
-        let decoded2 = QlexHeader::strict_decode(&mut reader).unwrap();
-        assert_eq!(decoded2, header2);
-        assert_eq!(reader.into_cursor().remaining_slice(), &[0x10]);
-    }
-
-    #[test]
-    fn qlex_header_strict_decode_rejects_invalid_names() {
-        // Empty name (len = 0)
-        let empty_hdr = [0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00];
-        assert_eq!(
-            QlexHeader::from_strict_serialized_slice(&empty_hdr),
-            Err(DeserializeError::Decode(DecodeError::Confinement(
-                confined::Error::Undersize { len: 0, min_len: 1 }
-            )))
-        );
-
-        // Space in name: "my lang"
-        let space_hdr = [
-            7, b'm', b'y', b' ', b'l', b'a', b'n', b'g', 1, 0, 0, 0, 0, 0,
-        ];
-        assert_eq!(
-            QlexHeader::from_strict_serialized_slice(&space_hdr),
-            Err(DeserializeError::Decode(DecodeError::Ascii(AsciiError {
-                pos: 2,
-                cause: InvalidAsciiChar::Disallowed {
-                    ch: AsciiChar::Space,
-                    charset: CHARSET_ASCII_GRAPHIC,
-                },
-            })))
-        );
-
-        // Control char in name: '\n'
-        let ctrl_hdr = [3, b'a', b'\n', b'b', 1, 0, 0, 0, 0, 0];
-        assert!(matches!(
-            QlexHeader::from_strict_serialized_slice(&ctrl_hdr),
-            Err(DeserializeError::Decode(DecodeError::Ascii(_)))
-        ));
-
-        // Non-ASCII UTF-8 in name: "λang" ([0xCE, 0xBB, b'a', b'n', b'g'])
-        let utf8_hdr = [5, 0xCE, 0xBB, b'a', b'n', b'g', 1, 0, 0, 0, 0, 0];
-        assert_eq!(
-            QlexHeader::from_strict_serialized_slice(&utf8_hdr),
-            Err(DeserializeError::Decode(DecodeError::Ascii(AsciiError {
-                pos: 0,
-                cause: InvalidAsciiChar::NonAsciiByte(0xCE),
-            })))
-        );
-
-        // Oversize AsciiName<64> on the wire (len = 65)
-        let mut over64 = [b'a'; 66];
-        over64[0] = 65;
-        let mut reader = StrictReader::in_memory::<128>(&over64[..]);
-        assert_eq!(
-            AsciiName::<64>::strict_decode(&mut reader),
-            Err(DecodeError::Confinement(confined::Error::Oversize {
-                len: 65,
-                max_len: 64,
-            }))
-        );
-    }
-
     #[cfg(feature = "serde")]
     mod serde_tests {
         use serde::de::value::{BorrowedStrDeserializer, BytesDeserializer, Error as ValueError};
@@ -1139,8 +943,8 @@ mod tests {
         #[cfg(feature = "cli")]
         use super::Version;
 
-        /// Minimal zero-allocation string capturing `Serializer` for testing `Serialize` in
-        /// `no_std` / `no_alloc` builds.
+        /// Minimal zero-allocation string capturing `Serializer` for testing
+        /// `Serialize` in `no_std` / `no_alloc` builds.
         struct StrCapture<'a> {
             buf: &'a mut [u8],
             len: usize,
@@ -1302,10 +1106,7 @@ mod tests {
             }
 
             let bytes_de = BytesDeserializer::<ValueError>::new(b"ParselTongue");
-            assert_eq!(
-                LangName::deserialize(bytes_de).unwrap().as_str(),
-                "ParselTongue"
-            );
+            assert_eq!(LangName::deserialize(bytes_de).unwrap().as_str(), "ParselTongue");
 
             for invalid in ["", "my lang", "a\tb", "a\nb", "\x7F", "λang"] {
                 let de = BorrowedStrDeserializer::<ValueError>::new(invalid);
@@ -1336,7 +1137,8 @@ mod tests {
             let decoded: HeaderDoc = toml::from_str(&encoded).unwrap();
             assert_eq!(decoded, doc);
 
-            // Escaped string in TOML triggers visit_str / visit_string (non-borrowed) path.
+            // Escaped string in TOML triggers visit_str / visit_string
+            // (non-borrowed) path.
             let escaped: HeaderDoc = toml::from_str(
                 r#"
                 name = "c\u002B\u002B"

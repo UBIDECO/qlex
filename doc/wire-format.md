@@ -58,7 +58,7 @@ A line comment leaves its terminating line ending for a separate record.
 
 **When using `strict_encoding` directly**, `Token::strict_encode` writes only
 the tag and any whitespace count. `Token::strict_decode` consumes the same
-fields. The [lexer](../src/lexer.rs) and [decoder](../src/decoder.rs) handle
+fields. The [lexer](../src/lexer/mod.rs) and [decoder](../src/decoder/mod.rs) handle
 lengths and payloads. Standalone `Comment` and `Whitespace` encodings begin
 with a subtype byte. For example, `Comment::SingleLine` encodes as `01` on
 its own and as `31` inside `Token::Comment`.
@@ -100,5 +100,6 @@ double-quoted `"λ"` would use `51 02 00 ce bb` because rule 1 has a 16-bit limi
   indistinguishable from a shorter valid stream. Use an outer length if your
   transport must detect that case or carry multiple streams.
 
-See [header.rs](../src/header.rs) and [token.rs](../src/token.rs) for the
-strict encoding implementations and their exact-byte tests.
+See the [header](../src/header/mod.rs), [name](../src/header/name.rs) and
+[token](../src/token.rs) implementations for strict encoding. The
+[lexer tests](../src/lexer/tests.rs) check the exact bytes of complete streams.

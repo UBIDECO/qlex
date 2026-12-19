@@ -4,6 +4,8 @@
 
 Pick a feature set, construct a `Config`, then reuse a `Lexer` or `Decoder` for
 each complete input stream. The crate root [re-exports the public types](../src/lib.rs).
+For example, `qlex::config::Config` and `qlex::Config` refer to the same type.
+See the [module guide](development.md#find-a-type) for the source layout.
 
 ## Choose features
 
@@ -17,6 +19,9 @@ only the pieces your application uses.
 | `alloc` | Allocation support in dependencies, including Serde when enabled |
 | `std` | `alloc` and adapters for `std::io::Read` and `std::io::Write` |
 | `cli` | `std`, `serde`, TOML parsing and the `clap` binary |
+
+Serde handles the language configuration. The lexer and decoder use
+[`strict_encoding` for the token stream](wire-format.md) in every feature profile.
 
 ## Use standard Rust I/O
 

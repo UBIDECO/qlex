@@ -1,4 +1,21 @@
-//! Deterministic, confined, strict-encoded streaming lexer and source decoder.
+//! Convert UTF-8 source to a strict-encoded `.qlex` token stream and back.
+//!
+//! Build a [`Config`] and pass it to [`Lexer::new`] or [`Decoder::new`].
+//! Both engines validate the rules once and reuse a caller-provided
+//! [`TokenBuf`] for each stream. The core library requires neither `std` nor a
+//! heap.
+//!
+//! # Modules
+//!
+//! - [`config`] defines language rules. [`sentinel`] compiles them for
+//!   matching.
+//! - [`lexer`] reads source using the character classes and UTF-8 reader in
+//!   [`unicode`].
+//! - [`header`] and [`token`] define the records that [`decoder`] reads.
+//! - [`error`] describes configuration, lexing and decoding failures.
+//!
+//! The crate root re-exports the main types. Enable `serde` for configuration
+//! formats such as TOML and `std` for standard I/O adapters.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
@@ -7,19 +24,6 @@
 extern crate amplify;
 #[cfg(feature = "alloc")]
 extern crate alloc;
-#[macro_use]
-extern crate strict_encoding;
-#[cfg(feature = "serde")]
-#[macro_use]
-extern crate serde;
-
-/// Maximum byte length of any single string or comment token: 1 MiB (`2^20 =
-/// 1,048,576` bytes).
-pub const MAX_TOKEN_LEN: usize = 1 << 20;
-
-/// Consumer-provided reusable fixed-size 1 MiB buffer for staging
-/// variable-length token payloads.
-pub type TokenBuf = [u8; MAX_TOKEN_LEN];
 
 pub mod config;
 pub mod decoder;
@@ -29,6 +33,11 @@ pub mod lexer;
 pub mod sentinel;
 pub mod token;
 pub mod unicode;
+
+#[cfg(feature = "serde")]
+mod serde_impl;
+#[cfg(test)]
+mod test_support;
 
 pub use config::{
     CommentsConfig, Config, Delim, DelimPair, Limit, MAX_RULE_NAME_LEN, MAX_SENTINEL_BYTES,
@@ -47,3 +56,9 @@ pub use unicode::{
     CharClass, UNICODE_VERSION, Utf8StreamReader, classify_char, is_ident_char, is_punct_char,
     utf8_char_width,
 };
+
+/// Maximum payload size of a string or comment in bytes (1 MiB).
+pub const MAX_TOKEN_LEN: usize = 1 << 20;
+
+/// Caller-provided buffer for staging one variable-length token at a time.
+pub type TokenBuf = [u8; MAX_TOKEN_LEN];

@@ -5,7 +5,7 @@ use amplify::confined::{Confined, HeaplessVec, heapless};
 use amplify::num::u4;
 
 use crate::config::{
-    Config, StringConfig, MAX_RULE_NAME_LEN, MAX_SENTINEL_CHARS, MAX_STRING_RULES,
+    Config, Limit, StringConfig, MAX_RULE_NAME_LEN, MAX_SENTINEL_CHARS, MAX_STRING_RULES,
 };
 use crate::error::ConfigError;
 use crate::header::AsciiName;
@@ -234,6 +234,8 @@ impl SentinelTable {
         let mut string_escapes: [Option<CharPattern>; MAX_STRING_RULES] = [None; MAX_STRING_RULES];
 
         for (idx, (_name, rule)) in config.strings.as_slice().iter().enumerate() {
+            // Rust callers can supply BITS_24, which exceeds the token buffer.
+            Limit::try_from_u32(rule.limit.as_u32())?;
             let slot = rule.id.to_u8() as usize;
             if strings_by_id[slot].is_some() {
                 return Err(ConfigError::DuplicateStringId { id: rule.id });
@@ -424,13 +426,13 @@ mod tests {
     use amplify::num::u4;
 
     use super::{compile_string_index, CharPattern, SentinelKind, SentinelTable};
-    use crate::config::tests::build_parseltongue_config;
     use crate::config::{
         delim_from_str, CommentsConfig, Config, DelimPair, Limit, StringConfig, StringRules,
         TabConfig, WhitespaceConfig, MAX_SENTINEL_CHARS,
     };
     use crate::error::ConfigError;
     use crate::header::{AsciiName, LangName, Version};
+    use crate::test_support::build_parseltongue_config;
     use crate::token::Comment;
 
     #[test]

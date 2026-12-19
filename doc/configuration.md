@@ -3,7 +3,7 @@
 [Developer guide](README.md) · [Rust API](library.md) · [Wire format](wire-format.md)
 
 A `Config` defines one language. The CLI loads it from TOML. Rust callers
-can build the same [configuration types](../src/config.rs) directly.
+can build the same [configuration types](../src/config/mod.rs) directly.
 
 ## Define a language
 
@@ -38,10 +38,11 @@ default to empty. Unknown fields in configuration structs cause a parse error.
 | `strings.<name>` | Up to 16 rules. Keys contain 1–64 graphic ASCII bytes. |
 | Delimiters, comment markers and escape prefixes | Each contains 1–16 Unicode scalar values and at most 64 UTF-8 bytes. |
 
-Parsing checks individual field types and bounds. Call `Config::validate()`
+Parsing checks individual field types and byte bounds. Call `Config::validate()`
 to check the rules together, or construct a `Lexer` or `Decoder` to validate
-and use them in one step. Both constructors reject duplicate string IDs and
-duplicate top-level markers, including collisions with active whitespace.
+and use them in one step. Validation checks marker lengths in Unicode scalars,
+rejects duplicate string IDs and catches duplicate top-level markers, including
+collisions with active whitespace.
 
 ## How a token starts
 
@@ -106,9 +107,11 @@ valid in a single-line rule.
 
 ### Byte limits
 
-An integer specifies the exact maximum payload size in bytes, from 1 through
-1,048,576 inclusive. A shortcut `"Nbit"` with `N` from 1 through 20 means
-`(1 << N) - 1`. Serde writes the numeric value when serializing a `Limit`.
+An integer specifies the maximum payload size in bytes, from 1 through
+1,048,576 inclusive. You can also write decimal digits in quotes.
+The shortcut `"Nbit"` with `N` from 1 through 20 means `(1 << N) - 1`.
+For example, `"8bit"`, `"255"` and `255` all produce the same
+[`Limit`](../src/config/limit.rs). Serde writes all three as the integer `255`.
 
 | TOML value | Maximum bytes | Length prefix |
 | --- | ---: | ---: |
@@ -119,6 +122,7 @@ An integer specifies the exact maximum payload size in bytes, from 1 through
 | `1048576` | 1,048,576 | 3 bytes |
 
 Use `1048576` or `Limit::MAX` for a full 1 MiB. A `"24bit"` shortcut is invalid.
+Rust's `Limit::BITS_24` exceeds the buffer size and fails configuration validation.
 Outer delimiters do not count toward the limit. Escape sequences do.
 
 ### Removing indentation

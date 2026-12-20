@@ -20,7 +20,7 @@ pub const MAX_FALLBACK_CHARS: usize = 16;
 
 /// Character bound independent of the string's encoded byte limit.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct MaxLen {
     /// Unicode scalars, counting an escape and its following scalar together.
@@ -52,7 +52,7 @@ impl MaxLen {
 
 /// Configuration for a single named string literal rule (`[strings.<name>]`).
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct StringConfig {
     /// 4-bit string subtype identifier (`0..=15`) encoded in the low nibble of

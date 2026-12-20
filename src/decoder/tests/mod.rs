@@ -20,7 +20,7 @@ use crate::lexer::Lexer;
 use crate::test_support::{build_parseltongue_config, with_token_buf};
 use crate::token::{Comment, Token};
 
-fn write_header(config: &crate::config::Config, buf: &mut [u8]) -> usize {
+fn write_header(config: &Config, buf: &mut [u8]) -> usize {
     let cursor = config
         .header()
         .strict_encode(StrictWriter::buffer::<264>())

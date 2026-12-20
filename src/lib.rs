@@ -24,6 +24,11 @@
 extern crate amplify;
 #[cfg(feature = "alloc")]
 extern crate alloc;
+#[cfg(feature = "serde")]
+#[macro_use]
+extern crate serde;
+#[macro_use]
+extern crate strict_encoding;
 
 pub mod config;
 pub mod decoder;

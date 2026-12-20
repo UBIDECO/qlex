@@ -2,7 +2,7 @@
 
 /// Horizontal tab handling configuration (`[whitespace.tab]`).
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct TabConfig {
     /// Number of space columns represented by a single `\t` character.
@@ -32,7 +32,7 @@ impl Default for TabConfig {
 
 /// Whitespace and line-ending configuration (`[whitespace]`).
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct WhitespaceConfig {
     /// Recognize bare `\r` (`0x0D`) as a line ending.

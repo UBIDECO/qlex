@@ -42,7 +42,7 @@ impl<T> CommentRules<T> {
 
 /// Single-line, multi-line, and documentation comment configuration.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(default, deny_unknown_fields, rename_all = "kebab-case"))]
 pub struct CommentsConfig {
     /// Regular line prefixes.

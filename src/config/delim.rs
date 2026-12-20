@@ -43,7 +43,7 @@ pub fn delim_from_str(s: &str) -> Result<Delim, confined::Error> {
 /// multi-line comments.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Display, Getters)]
 #[display("{start}...{end}")]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct DelimPair {
     /// Opening delimiter sentinel (`1..=16` chars, `1..=64` UTF-8 bytes).

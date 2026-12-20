@@ -32,7 +32,7 @@ use crate::header::{LangName, QlexHeader, Version};
 /// Complete format-agnostic lexical language specification (`no_std` /
 /// `no_alloc`).
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct Config {
     /// Graphic-ASCII language identifier (`1..=255` bytes in `0x21..=0x7E`).

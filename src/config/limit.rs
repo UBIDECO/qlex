@@ -28,7 +28,7 @@ use crate::error::LimitError;
 /// ```
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Display, From)]
 #[display(inner)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize), serde(transparent))]
+#[cfg_attr(feature = "serde", derive(Serialize), serde(transparent))]
 pub struct Limit(
     #[from(NonZeroU8)]
     #[from(NonZeroU16)]

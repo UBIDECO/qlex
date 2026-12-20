@@ -11,14 +11,13 @@ mod tests;
 
 pub use charset::{AsciiGraphic, CHARSET_ASCII_GRAPHIC, is_ascii_graphic_byte};
 pub use name::{AsciiName, LangName};
-use strict_encoding::{StrictDecode, StrictEncode};
 
 /// Semantic language specification version (`major.minor.patch`).
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Display, Getters)]
 #[derive(StrictEncode, StrictDecode)]
 #[display("{major}.{minor}.{patch}")]
 #[getter(as_copy)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct Version {
     /// Major version component.

@@ -17,7 +17,6 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::MAX_TOKEN_LEN;
 use crate::config::{Limit, MAX_STRING_RULES, StringRules};
 use crate::error::{ConfigError, LimitError};
-use crate::header::AsciiName;
 
 impl<'de> Deserialize<'de> for Limit {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -62,36 +61,6 @@ impl Visitor<'_> for LimitVisitor {
 
     fn visit_bytes<E: Error>(self, v: &[u8]) -> Result<Limit, E> {
         self.visit_str(core::str::from_utf8(v).map_err(E::custom)?)
-    }
-}
-
-impl<const MAX: usize> Serialize for AsciiName<MAX> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
-    }
-}
-
-impl<'de, const MAX: usize> Deserialize<'de> for AsciiName<MAX> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_str(AsciiNameVisitor::<MAX>)
-    }
-}
-
-struct AsciiNameVisitor<const MAX: usize>;
-
-impl<const MAX: usize> Visitor<'_> for AsciiNameVisitor<MAX> {
-    type Value = AsciiName<MAX>;
-
-    fn expecting(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        write!(formatter, "a non-empty graphic ASCII string of at most {MAX} characters")
-    }
-
-    fn visit_str<E: Error>(self, v: &str) -> Result<Self::Value, E> {
-        AsciiName::try_from_str(v).map_err(E::custom)
-    }
-
-    fn visit_bytes<E: Error>(self, v: &[u8]) -> Result<Self::Value, E> {
-        AsciiName::try_from_bytes(v).map_err(E::custom)
     }
 }
 

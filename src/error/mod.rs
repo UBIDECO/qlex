@@ -5,37 +5,15 @@ mod display;
 use core::num::ParseIntError;
 use core::str::Utf8Error;
 
-use amplify::ascii::AsciiError;
 use amplify::confined;
+/// Errors validating a language name or string rule key.
+pub use amplify::confined::ConfinedAsciiError as AsciiNameError;
 use amplify::io::IoError;
 use amplify::num::u4;
 use strict_encoding::DecodeError;
 
 use crate::header::{LangName, Version};
 use crate::token::Comment;
-
-/// Errors occurring when validating or constructing an
-/// [`crate::header::AsciiName`] / [`LangName`].
-#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug, Display, Error, From)]
-#[display(doc_comments)]
-pub enum AsciiNameError {
-    /// invalid ASCII name length: {0}
-    #[from]
-    Confinement(confined::Error),
-    /// invalid ASCII name (expected graphic ASCII 0x21..=0x7E): {0}
-    #[from]
-    Ascii(AsciiError),
-}
-
-impl From<AsciiNameError> for DecodeError {
-    #[inline]
-    fn from(err: AsciiNameError) -> Self {
-        match err {
-            AsciiNameError::Confinement(e) => Self::Confinement(e),
-            AsciiNameError::Ascii(e) => Self::Ascii(e),
-        }
-    }
-}
 
 /// Errors occurring when constructing, parsing, or decoding a [`Limit`](crate::Limit)
 /// byte-length bound.
@@ -279,7 +257,6 @@ pub enum DecodeStreamError {
     },
 }
 
-amplify::stringly::impl_into_stringly_standard!(AsciiNameError);
 amplify::stringly::impl_into_stringly_standard!(LimitError);
 amplify::stringly::impl_into_stringly_standard!(ConfigError);
 amplify::stringly::impl_into_stringly_standard!(LexError);
@@ -380,6 +357,43 @@ mod tests {
     }
 
     #[test]
+    fn name_errors_preserve_the_charset_and_configured_rule_names() {
+        let invalid = LangName::try_from_bytes(b"a b").unwrap_err();
+        let AsciiNameError::Ascii(cause) = invalid else {
+            panic!("expected a charset error");
+        };
+        assert_eq!(cause.pos, 1);
+        assert_eq!(invalid.source().unwrap().downcast_ref(), Some(&cause));
+        assert_eq!(DecodeError::from(invalid), DecodeError::Ascii(cause));
+        let decode = DecodeStreamError::Decode(invalid.into());
+        assert!(StackText::render(&decode).as_str().contains("AsciiGraphic"));
+
+        let config = build_parseltongue_config();
+        let ty = u4::with(3);
+        for (max, expected) in [
+            (1, "`backtick` string literal exceeds the limit of 1 character"),
+            (2, "`backtick` string literal exceeds the limit of 2 characters"),
+        ] {
+            let err = LexError::StringTooLong { ty, max };
+            assert_eq!(StackText::render(&err.display_with(&config)).as_str(), expected);
+        }
+        let newline = LexError::NewlineInSingleLineString { ty };
+        assert_eq!(
+            StackText::render(&newline.display_with(&config)).as_str(),
+            "`backtick` string literals cannot contain line breaks"
+        );
+        assert_eq!(
+            StackText::render(&newline).as_str(),
+            "single-line string literals cannot contain line breaks"
+        );
+        let missing = DecodeStreamError::UnknownStringType { ty: u4::with(15) };
+        assert_eq!(
+            StackText::render(&missing.display_with(&config)).as_str(),
+            ".qlex stream uses a string rule missing from the configuration"
+        );
+    }
+
+    #[test]
     fn constants_and_error_display_are_no_alloc_clean() {
         assert_eq!(MAX_TOKEN_LEN, 1_048_576);
         assert_eq!(core::mem::size_of::<TokenBuf>(), 1 << 20);
@@ -406,10 +420,13 @@ mod tests {
         );
 
         let name_err = AsciiNameError::from(confined::Error::Undersize { len: 0, min_len: 1 });
-        assert_core_error(&name_err);
         assert_eq!(
             DecodeError::from(name_err),
             DecodeError::Confinement(confined::Error::Undersize { len: 0, min_len: 1 })
+        );
+        assert_eq!(
+            name_err.source().unwrap().downcast_ref::<confined::Error>(),
+            Some(&confined::Error::Undersize { len: 0, min_len: 1 })
         );
         assert_eq!(ConfigError::from(name_err), ConfigError::InvalidName(name_err));
 
@@ -502,7 +519,6 @@ mod tests {
         #[cfg(feature = "alloc")]
         {
             use alloc::string::String;
-            assert!(String::from(name_err).contains("invalid ASCII name length"));
             assert!(String::from(lim_err).contains("1048577"));
             assert!(String::from(cfg_err).contains("1048577"));
             assert_eq!(

@@ -4,13 +4,25 @@
 //! the decoder needs. String rule keys use the same [`AsciiName`] type
 //! with a smaller byte limit.
 
-mod charset;
-mod name;
 #[cfg(test)]
 mod tests;
 
-pub use charset::{AsciiGraphic, CHARSET_ASCII_GRAPHIC, is_ascii_graphic_byte};
-pub use name::{AsciiName, LangName};
+pub use amplify::ascii::AsciiGraphic;
+use amplify::confined::{NonEmptyHeaplessAscii, U8MAX};
+use strict_encoding::{StrictDecode, StrictEncode};
+
+/// Charset reported for disallowed name characters.
+pub const CHARSET_ASCII_GRAPHIC: &str = AsciiGraphic::CHARSET_NAME;
+
+/// Returns whether a byte is graphic ASCII (`0x21..=0x7E`).
+pub const fn is_ascii_graphic_byte(b: u8) -> bool { AsciiGraphic::contains(b) }
+
+/// A nonempty graphic ASCII name stored inline with a one-byte length.
+pub type AsciiName<const MAX: usize = U8MAX> =
+    NonEmptyHeaplessAscii<MAX, AsciiGraphic, AsciiGraphic, u8>;
+
+/// Language names hold up to 255 graphic ASCII bytes.
+pub type LangName = AsciiName;
 
 /// Semantic language specification version (`major.minor.patch`).
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Display, Getters)]

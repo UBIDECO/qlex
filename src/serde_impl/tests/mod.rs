@@ -5,8 +5,8 @@ mod toml_config;
 use serde::de::IntoDeserializer;
 use serde::de::value::{
     BoolDeserializer, BorrowedStrDeserializer, BytesDeserializer, Error as ValueError,
-    I64Deserializer, MapDeserializer, U8Deserializer, U32Deserializer, U64Deserializer,
-    SeqDeserializer, UnitDeserializer,
+    I64Deserializer, MapDeserializer, SeqDeserializer, U8Deserializer, U32Deserializer,
+    U64Deserializer, UnitDeserializer,
 };
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +56,21 @@ fn no_alloc_serde_limit_roundtrip_and_rejection() {
 }
 
 #[test]
+fn wide_integer_limits_are_checked_before_narrowing() {
+    use serde::de::value::{I128Deserializer, U128Deserializer};
+
+    let signed = |n| Limit::deserialize(I128Deserializer::<ValueError>::new(n));
+    let unsigned = |n| Limit::deserialize(U128Deserializer::<ValueError>::new(n));
+    assert_eq!(signed(255).unwrap(), Limit::BITS_8);
+    assert_eq!(unsigned(crate::MAX_TOKEN_LEN as u128).unwrap(), Limit::MAX);
+    assert!(signed(i128::MIN).is_err());
+    assert!(unsigned(u128::from(u64::MAX) + 2).is_err());
+    assert!(unsigned(u128::MAX).is_err());
+    assert!(Limit::deserialize(UnitDeserializer::<ValueError>::new()).is_err());
+    assert!(StringRules::deserialize(UnitDeserializer::<ValueError>::new()).is_err());
+}
+
+#[test]
 fn binary_limit_reads_a_bounded_nonzero_u32() {
     // A typed format can read the encoded u32 but cannot infer the input type.
     struct Binary(u32);
@@ -96,8 +111,11 @@ fn required_and_optional_delimiters_share_utf8_and_length_checks() {
     delim::serialize(&marker, Expected::Str("«")).unwrap();
     assert_eq!(
         delim::optional::deserialize(BytesDeserializer::<ValueError>::new(bytes)).unwrap(),
-        Some(marker)
+        Some(marker.clone())
     );
+    let text = BorrowedStrDeserializer::<ValueError>::new("«");
+    assert_eq!(delim::optional::deserialize(text).unwrap(), Some(marker));
+    assert!(delim::optional::deserialize(BoolDeserializer::<ValueError>::new(true)).is_err());
     assert_eq!(delim::optional::deserialize(UnitDeserializer::<ValueError>::new()).unwrap(), None);
     for invalid in [b"".as_slice(), &[0xff], &[b'*'; MAX_SENTINEL_BYTES + 1]] {
         let de = BytesDeserializer::<ValueError>::new(invalid);
@@ -233,6 +251,26 @@ fn string_rules_sort_keys_and_reject_duplicates_and_overflow() {
         Some("\\")
     );
     assert_eq!(rules.get("zeta").unwrap().escape, None);
+    assert_eq!(rules[0].0, "alpha");
+    let mut names = rules.into_iter().map(|(name, _)| name);
+    assert_eq!(names.next().unwrap(), "alpha");
+    assert_eq!(names.next().unwrap(), "zeta");
+    assert_eq!(names.next(), None);
+
+    let empty = MapDeserializer::<_, ValueError>::new(core::iter::empty::<(&str, RuleEntry<'_>)>());
+    assert!(StringRules::deserialize(empty).unwrap().is_empty());
+    let long = [b'!'; crate::config::MAX_RULE_NAME_LEN + 1];
+    let over = core::str::from_utf8(&long).unwrap();
+    let exact = &over[..crate::config::MAX_RULE_NAME_LEN];
+    let one_rule = |key| {
+        StringRules::deserialize(MapDeserializer::<_, ValueError>::new(
+            [(key, sample_a)].into_iter(),
+        ))
+    };
+    assert!(one_rule(exact).unwrap().get(exact).is_some());
+    for key in [over, "", "two words", "λ"] {
+        assert!(one_rule(key).is_err(), "unexpectedly accepted {key:?}");
+    }
 
     let dup_map_de =
         MapDeserializer::<_, ValueError>::new([("dup", sample_a), ("dup", sample_a)].into_iter());

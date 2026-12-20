@@ -17,8 +17,8 @@ std = ["alloc", "amplify/std", "strict_encoding/std", "serde?/std"]
 cli = ["std", "serde", "dep:toml", "dep:clap", "dep:anstream", "dep:unicode-width"]
 
 [dependencies]
-amplify = { version = "5.0.0-beta.5", default-features = false, features = ["derive", "heapless"] }
-strict_encoding = { version = "3.0.0-beta.1", git = "https://github.com/strict-types/strict-encoding", branch = "heck", default-features = false, features = ["derive", "heapless"] }
+amplify = { version = "5.0.0-beta.6", default-features = false, features = ["derive", "heapless"] }
+strict_encoding = { version = "3.0.0-beta.2", git = "https://github.com/strict-types/strict-encoding", branch = "heck", default-features = false, features = ["derive", "heapless"] }
 serde = { version = "1.0", default-features = false, features = ["derive"], optional = true }
 toml = { version = "1.0", optional = true }
 clap = { version = "4", features = ["derive"], optional = true }

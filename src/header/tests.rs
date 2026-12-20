@@ -60,12 +60,12 @@ fn astr_macro_getters_display_and_stringly_conversions() {
     assert_eq!(PT_ASTR.first(), Some(AsciiGraphic::P));
     assert_eq!(cpp_astr.first(), Some(AsciiGraphic::c));
 
-    let name = LangName::try_from(PT_ASTR).unwrap();
+    let name: LangName = PT_ASTR.try_into().unwrap();
     assert_eq!(name.as_ascii_str(), PT_ASTR);
     assert_eq!(fmt_to(&mut b, &name), "ParselTongue");
-    assert_eq!(LangName::try_from("ParselTongue").unwrap(), name);
+    assert_eq!(LangName::try_from_str("ParselTongue").unwrap(), name);
 
-    let rule_name = AsciiName::<64>::try_from("tripple").unwrap();
+    let rule_name: AsciiName<64> = "tripple".try_into().unwrap();
     assert_eq!(fmt_to(&mut b, &rule_name), "tripple");
 
     let ver = Version::new(1, 2, 3);
@@ -87,11 +87,14 @@ fn astr_macro_getters_display_and_stringly_conversions() {
 
         let owned = String::from(name.clone());
         assert_eq!(owned, "ParselTongue");
-        assert_eq!(LangName::try_from(owned).unwrap(), name);
-        assert_eq!(LangName::try_from(Cow::<'_, str>::Borrowed("ParselTongue")).unwrap(), name);
+        assert_eq!(TryInto::<LangName>::try_into(owned).unwrap(), name);
+        assert_eq!(
+            TryInto::<LangName>::try_into(Cow::<'_, str>::Borrowed("ParselTongue")).unwrap(),
+            name
+        );
         let boxed: Box<str> = Box::from(rule_name.clone());
         assert_eq!(&*boxed, "tripple");
-        assert_eq!(AsciiName::<64>::try_from(boxed).unwrap(), rule_name);
+        assert_eq!(TryInto::<AsciiName<64>>::try_into(boxed).unwrap(), rule_name);
     }
 }
 
@@ -138,6 +141,62 @@ fn lang_name_accepts_alphanumeric_and_punctuation() {
             max_len: 64,
         }))
     );
+}
+
+#[test]
+fn maximum_name_uses_one_length_byte_before_the_version() {
+    use strict_encoding::{StrictDecode, StrictEncode, StrictReader, StrictWriter};
+
+    const SIZE: usize = 1 + U8MAX + 6;
+    let name = LangName::try_from_bytes(&[b'~'; U8MAX]).unwrap();
+    let header = QlexHeader::new(name, Version::new(1, 2, 3));
+    let bytes = header
+        .strict_encode(StrictWriter::buffer::<SIZE>())
+        .unwrap()
+        .unbox()
+        .release()
+        .into_inner();
+    assert_eq!(bytes[0], u8::MAX);
+    assert_eq!(&bytes[1..=U8MAX], header.name.as_bytes());
+    assert_eq!(&bytes[1 + U8MAX..], &[1, 0, 2, 0, 3, 0]);
+    let mut reader = StrictReader::in_memory::<SIZE>(&bytes);
+    assert_eq!(QlexHeader::strict_decode(&mut reader).unwrap(), header);
+}
+
+#[test]
+fn derived_header_checks_name_before_version_and_leaves_the_next_field_unread() {
+    use strict_encoding::{DecodeError, StrictDecode, StrictReader};
+
+    let mut empty = StrictReader::in_memory::<8>([0, 0xff]);
+    assert_eq!(
+        QlexHeader::strict_decode(&mut empty),
+        Err(DecodeError::Confinement(confined::Error::Undersize { len: 0, min_len: 1 }))
+    );
+    assert_eq!(empty.into_cursor().position(), 1);
+
+    let mut invalid = StrictReader::in_memory::<8>([2, b'A', b' ', 0xff]);
+    assert_eq!(
+        QlexHeader::strict_decode(&mut invalid),
+        Err(DecodeError::Ascii(AsciiError {
+            pos: 1,
+            cause: InvalidAsciiChar::Disallowed {
+                ch: AsciiChar::Space,
+                charset: CHARSET_ASCII_GRAPHIC,
+            },
+        }))
+    );
+    assert_eq!(invalid.into_cursor().position(), 3);
+
+    let wire = [1, b'!', 1, 0, 2, 0, 3, 0, 0xee];
+    for end in 0..8 {
+        let mut truncated = StrictReader::in_memory::<9>(&wire[..end]);
+        assert!(matches!(QlexHeader::strict_decode(&mut truncated), Err(DecodeError::Io(_))));
+    }
+    let mut input = StrictReader::in_memory::<9>(wire);
+    let header = QlexHeader::strict_decode(&mut input).unwrap();
+    assert_eq!(header.name, "!");
+    assert_eq!(header.version, Version::new(1, 2, 3));
+    assert_eq!(u8::strict_decode(&mut input).unwrap(), 0xee);
 }
 
 #[test]

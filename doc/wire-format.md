@@ -106,6 +106,6 @@ double-quoted `"λ"` would use `51 02 00 ce bb` because rule 1 has a 16-bit limi
   indistinguishable from a shorter valid stream. Use an outer length if your
   transport must detect that case or carry multiple streams.
 
-See the [header](../src/header/mod.rs), [name](../src/header/name.rs) and
+See the [header](../src/header/mod.rs) and
 [token](../src/token.rs) implementations for strict encoding. The
 [lexer tests](../src/lexer/tests.rs) check the exact bytes of complete streams.

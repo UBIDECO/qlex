@@ -17,8 +17,8 @@ submodules. For example, `src/config/mod.rs` re-exports `Limit` from
 | Entry point | Related implementations |
 | --- | --- |
 | [Configuration and comments](../src/config/mod.rs) | [Delimiters](../src/config/delim.rs), [limits](../src/config/limit.rs), [string rules](../src/config/strings.rs) and [whitespace](../src/config/whitespace.rs) |
-| [Header and version](../src/header/mod.rs) | [Language names and rule keys](../src/header/name.rs) and their [graphic ASCII charset](../src/header/charset.rs) |
-| [Serde implementations](../src/serde_impl/mod.rs) | Limits, names and string rule maps, plus [required and optional delimiter adapters](../src/serde_impl/delim.rs) |
+| [Header and version](../src/header/mod.rs) | Language names and string rule keys use Amplify’s confined heapless ASCII strings. |
+| [Serde implementations](../src/serde_impl/mod.rs) | Limits and string rule maps, plus [required and optional delimiter adapters](../src/serde_impl/delim.rs) |
 
 ### Compile the configuration
 

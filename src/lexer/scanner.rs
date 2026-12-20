@@ -3,54 +3,9 @@
 use amplify::io::traits::Read;
 
 use crate::config::{MAX_FALLBACK_CHARS, MAX_SENTINEL_CHARS};
+use crate::cursor::Cursor;
 use crate::error::{LexError, SourcePosition, SourceSpan};
 use crate::unicode::Utf8StreamReader;
-
-/// Advance only when consuming input. A CR and its following LF can belong
-/// to separate tokens, even when the lexer recognizes both as newlines.
-#[derive(Copy, Clone)]
-pub(super) struct Cursor {
-    position: SourcePosition,
-    previous_cr: Option<SourcePosition>,
-}
-
-impl Cursor {
-    fn advance(&mut self, chars: impl Iterator<Item = char>) -> SourceSpan {
-        let mut start = self.position;
-        for ch in chars {
-            let here = self.position;
-            self.position.offset += ch.len_utf8() as u64;
-            match (ch, self.previous_cr) {
-                ('\n', Some(cr)) => {
-                    // If only LF is a lexical newline, its CR may already be
-                    // part of the payload. Underline the whole physical break.
-                    if here == start {
-                        start = cr;
-                    }
-                }
-                ('\r' | '\n', _) => {
-                    self.position.line += 1;
-                    self.position.column = 1;
-                }
-                _ => self.position.column += 1,
-            }
-            self.previous_cr = (ch == '\r').then_some(here);
-        }
-        SourceSpan {
-            start,
-            end: self.position,
-        }
-    }
-
-    /// Locate a byte inside a staged payload, including a partial scalar at a
-    /// byte limit.
-    pub(super) fn span_at(mut self, bytes: &[u8], offset: usize) -> SourceSpan {
-        let text = core::str::from_utf8(bytes).expect("staged Unicode scalars");
-        let (before, rest) = text.split_at(text.floor_char_boundary(offset));
-        self.advance(before.chars());
-        self.advance(rest.chars().take(1))
-    }
-}
 
 // Opening and closing delimiters plus up to one escape prefix per character.
 const MAX_WINDOW: usize = 2 * MAX_SENTINEL_CHARS + MAX_FALLBACK_CHARS * (MAX_SENTINEL_CHARS + 1);
@@ -75,18 +30,11 @@ impl<R: Read> LookaheadScanner<R> {
             lookahead,
             eof: false,
             invalid_len: 0,
-            cursor: Cursor {
-                position: SourcePosition {
-                    offset: 0,
-                    line: 1,
-                    column: 1,
-                },
-                previous_cr: None,
-            },
+            cursor: Cursor::new(),
         }
     }
 
-    pub(super) fn position(&self) -> SourcePosition { self.cursor.position }
+    pub(super) fn position(&self) -> SourcePosition { self.cursor.position() }
 
     pub(super) fn cursor(&self) -> Cursor { self.cursor }
 
@@ -115,9 +63,8 @@ impl<R: Read> LookaheadScanner<R> {
             return None;
         }
         let start = self.position();
-        self.cursor.position.offset += core::mem::take(&mut self.invalid_len) as u64;
-        self.cursor.position.column += 1;
-        self.cursor.previous_cr = None;
+        self.cursor
+            .skip_invalid(core::mem::take(&mut self.invalid_len));
         Some(SourceSpan {
             start,
             end: self.position(),

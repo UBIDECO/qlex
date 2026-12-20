@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use self::expected::Expected;
 use super::delim;
-use crate::config::{Config, Limit, MAX_SENTINEL_BYTES, StringRules};
+use crate::config::{
+    BracketKind, BracketSet, Config, Limit, MAX_SENTINEL_BYTES, PostProcessConfig, StringRules,
+};
 use crate::header::LangName;
 
 #[test]
@@ -297,4 +299,90 @@ fn line_alternatives_deserialize_without_alloc() {
     assert!(rules.iter().map(|p| p.as_str()).eq(markers));
     let seq = SeqDeserializer::<_, ValueError>::new(["a", "b", "c", "d", "e"].into_iter());
     assert!(CommentRules::<Delim>::deserialize(seq).is_err());
+}
+
+#[test]
+fn post_process_and_bracket_set_deserialize_without_alloc() {
+    // Human-readable opening delimiters and names
+    let seq = SeqDeserializer::<_, ValueError>::new(
+        ["(", "[|", "⟦", "angles", "ceil", "floor", "braces-bold"].into_iter(),
+    );
+    let set = BracketSet::deserialize(seq).unwrap();
+    assert_eq!(set.len(), 7);
+    assert!(set.contains(BracketKind::Paren));
+    assert!(set.contains(BracketKind::BracketBar));
+    assert!(set.contains(BracketKind::WhiteBracket));
+    assert!(set.contains(BracketKind::MathAngle));
+    assert!(set.contains(BracketKind::Ceil));
+    assert!(set.contains(BracketKind::Floor));
+    assert!(set.contains(BracketKind::WhiteBrace));
+
+    BracketKind::WhiteBracket
+        .serialize(Expected::Str("⟦"))
+        .unwrap();
+
+    // Duplicate bracket entries (including a delimiter with its name) rejected
+    for dup in [["(", "parentheses"], ["⟦", "brackets-bold"], ["braces", "braces"], ["[|", "[|"]]
+    {
+        let dup_seq = SeqDeserializer::<_, ValueError>::new(dup.into_iter());
+        assert!(BracketSet::deserialize(dup_seq).is_err(), "expected dup rejection for {dup:?}");
+    }
+
+    // Disallowed symmetric / same-char / closing / unknown presets rejected
+    // as are names with a backslash or with the side of a LaTeX command
+    for bad in ["|", "‖", "[[", "{{", "<<", ")", "()", "unknown", "\\angles", "langle", "rangle"]
+    {
+        assert!(
+            BracketKind::deserialize(BorrowedStrDeserializer::<ValueError>::new(bad)).is_err(),
+            "expected preset rejection for {bad:?}"
+        );
+    }
+
+    // Non-human-readable binary bitmask / u8 discriminant roundtrip & rejection
+    struct BinaryU32(u32);
+    impl<'de> serde::Deserializer<'de> for BinaryU32 {
+        type Error = ValueError;
+        fn is_human_readable(&self) -> bool { false }
+        fn deserialize_u32<V: serde::de::Visitor<'de>>(self, v: V) -> Result<V::Value, ValueError> {
+            v.visit_u32(self.0)
+        }
+        fn deserialize_any<V: serde::de::Visitor<'de>>(self, _: V) -> Result<V::Value, ValueError> {
+            panic!("expected deserialize_u32")
+        }
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+    assert_eq!(
+        BracketSet::deserialize(BinaryU32(BracketSet::STANDARD.bits())).unwrap(),
+        BracketSet::STANDARD
+    );
+    assert!(BracketSet::deserialize(BinaryU32(1u32 << 28)).is_err());
+
+    // PostProcessConfig map deserialization with defaults, duplicate fields,
+    // and unknown fields
+    let pp_map = MapDeserializer::<_, ValueError>::new(
+        [
+            ("indent", FieldVal::Bool(true)),
+            ("punct-continuation", FieldVal::Bool(true)),
+            ("max-bracket-depth", FieldVal::U8(32)),
+        ]
+        .into_iter(),
+    );
+    let pp = PostProcessConfig::deserialize(pp_map).unwrap();
+    assert_eq!(pp.brackets, BracketSet::EMPTY);
+    assert_eq!(pp.max_bracket_depth.as_u16(), 32);
+    assert!(pp.indent);
+    assert!(pp.punct_continuation);
+
+    let dup_field = MapDeserializer::<_, ValueError>::new(
+        [("indent", FieldVal::Bool(true)), ("indent", FieldVal::Bool(false))].into_iter(),
+    );
+    assert!(PostProcessConfig::deserialize(dup_field).is_err());
+
+    let unknown_field =
+        MapDeserializer::<_, ValueError>::new([("max_bracket_depth", FieldVal::U8(8))].into_iter());
+    assert!(PostProcessConfig::deserialize(unknown_field).is_err());
 }

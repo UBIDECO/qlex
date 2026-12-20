@@ -9,10 +9,12 @@
 //! - [`StringRules`] maps names to [`StringConfig`] values with a payload
 //!   [`Limit`].
 //! - [`CommentsConfig`] uses [`Delim`] prefixes and [`DelimPair`] markers.
+//! - [`PostProcessConfig`] selects matched brackets and layout rules.
 
 mod comments;
 mod delim;
 mod limit;
+mod post;
 mod strings;
 mod whitespace;
 #[cfg(test)]
@@ -20,7 +22,8 @@ mod tests;
 
 pub use comments::{CommentRules, CommentsConfig, MAX_COMMENT_RULES};
 pub use delim::{Delim, DelimPair, MAX_SENTINEL_BYTES, MAX_SENTINEL_CHARS, delim_from_str};
-pub use limit::Limit;
+pub use limit::{Bound, Limit};
+pub use post::{BracketKind, BracketSet, BracketSetIter, DepthLimit, PostProcessConfig};
 pub use strings::{
     MAX_FALLBACK_CHARS, MAX_RULE_NAME_LEN, MAX_STRING_RULES, MaxLen, StringConfig, StringRules,
 };
@@ -47,11 +50,13 @@ pub struct Config {
     /// Single-line, multi-line, and documentation comment rules.
     #[cfg_attr(feature = "serde", serde(default))]
     pub comments: CommentsConfig,
+    /// Second-stage bracket matching and indentation post-processing rules.
+    #[cfg_attr(feature = "serde", serde(default, rename = "post-process"))]
+    pub post_process: PostProcessConfig,
 }
 
 impl Config {
-    /// Returns the `.qlex` binary stream header corresponding to this
-    /// [`Config`].
+    /// Returns the language header shared by both token streams.
     #[inline]
     pub fn header(&self) -> QlexHeader { QlexHeader::new(self.name.clone(), self.version) }
 

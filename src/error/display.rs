@@ -1,38 +1,41 @@
 //! Translate compact token identifiers into source-language terminology.
 
 use core::fmt;
+use core::num::NonZeroU8;
 
 use amplify::num::u4;
 use strict_encoding::DecodeError;
 
 use super::{DecodeStreamError, LexError};
-use crate::{Comment, CommentKind, Config, Token, Whitespace};
+use crate::post::PlexToken;
+use crate::{Comment, Config, Token, Whitespace};
 
 #[derive(Copy, Clone, Display)]
+#[display(doc_comments)]
 enum Name<'a> {
-    #[display("identifier")]
+    /// identifier
     Ident,
-    #[display("punctuation sequence")]
+    /// punctuation token
     Punct,
-    #[display("single-line comment")]
-    SingleLine,
-    #[display("multi-line comment")]
-    MultiLine,
-    #[display("single-line documentation comment")]
-    DocSingleLine,
-    #[display("multi-line documentation comment")]
-    DocMultiLine,
-    #[display("space token")]
+    /// {0}
+    Comment(Comment),
+    /// space token
     Spaces,
-    #[display("tab token")]
+    /// tab token
     Tabs,
-    #[display("newline token")]
+    /// newline token
     Newline,
-    #[display("`{0}` string literal")]
+    /// logical newline
+    LogicalNewline,
+    /// indent token
+    Indent,
+    /// dedent token
+    Dedent,
+    /// `{0}` string literal
     NamedString(&'a str),
-    #[display("string literal")]
+    /// string literal
     String,
-    #[display("unknown token")]
+    /// unknown token
     Unknown,
 }
 
@@ -44,28 +47,22 @@ impl<'a> Name<'a> {
         }
     }
 
-    fn comment(kind: Comment) -> Self {
-        match kind.kind() {
-            CommentKind::SingleLine => Self::SingleLine,
-            CommentKind::MultiLine => Self::MultiLine,
-            CommentKind::DocSingleLine => Self::DocSingleLine,
-            CommentKind::DocMultiLine => Self::DocMultiLine,
-        }
-    }
-
     fn token(tag: u8, config: Option<&'a Config>) -> Self {
-        const SPACES: u8 = Token::Whitespace(Whitespace::Spaces(1)).tag_byte();
-        const TABS: u8 = Token::Whitespace(Whitespace::Tabs(1)).tag_byte();
-        const NEWLINE: u8 = Token::Whitespace(Whitespace::Newline(1)).tag_byte();
+        const SPACES: u8 = Token::Whitespace(Whitespace::Spaces(NonZeroU8::MIN)).tag_byte();
+        const TABS: u8 = Token::Whitespace(Whitespace::Tabs(NonZeroU8::MIN)).tag_byte();
+        const NEWLINE: u8 = Token::Whitespace(Whitespace::Newline(NonZeroU8::MIN)).tag_byte();
         match tag {
             Token::TAG_IDENT => Self::Ident,
             Token::TAG_PUNCT => Self::Punct,
             SPACES => Self::Spaces,
             TABS => Self::Tabs,
             NEWLINE => Self::Newline,
+            PlexToken::TAG_LOGICAL_NEWLINE => Self::LogicalNewline,
+            PlexToken::TAG_INDENT => Self::Indent,
+            PlexToken::TAG_DEDENT => Self::Dedent,
             _ if tag & 0xf0 == Token::TAG_STRING => Self::string(u4::with(tag & 0xf), config),
             _ if tag & 0xf0 == Token::TAG_COMMENT => {
-                Comment::from_subtype_nibble(tag & 0xf).map_or(Self::Unknown, Self::comment)
+                Comment::from_subtype_nibble(tag & 0xf).map_or(Self::Unknown, Self::Comment)
             }
             _ => Self::Unknown,
         }
@@ -123,7 +120,7 @@ impl LexError {
                 write!(f, "unterminated {}", Name::string(*ty, config))
             }
             Self::UnterminatedComment { kind } => {
-                write!(f, "unterminated {}", Name::comment(*kind))
+                write!(f, "unterminated {kind}")
             }
             Self::NewlineInSingleLineString { ty } => {
                 let name = Name::string(*ty, config);
@@ -150,30 +147,46 @@ impl DecodeStreamError {
     fn fmt_message(&self, f: &mut fmt::Formatter<'_>, config: Option<&Config>) -> fmt::Result {
         match self {
             Self::Decode(DecodeError::EnumTagNotKnown("Token", _)) => {
-                f.write_str(".qlex stream contains an unknown token")
+                f.write_str("stream contains an unknown token")
             }
-            Self::Decode(err) => write!(f, ".qlex strict decode error: {err}"),
+            Self::Decode(err) => write!(f, "strict decode error: {err}"),
             Self::Io(err) => write!(f, "decoder I/O error: {err}"),
+            Self::InvalidMagic => {
+                f.write_str("file does not start with the QLEX or PLEX signature")
+            }
+            Self::FormatMismatch { expected, found } => {
+                write!(f, "file format mismatch: expected .{expected}, found .{found}")
+            }
+            Self::UnexpectedPlexToken { tag } => {
+                write!(f, ".qlex stream contains a .plex token (0x{tag:02X})")
+            }
+            Self::UnconfiguredBracket { kind } => {
+                write!(f, "bracket preset `{}` is disabled in this configuration", kind.open_str())
+            }
+            Self::UnbalancedBracket { depth } => {
+                write!(f, "unbalanced or out-of-range bracket at depth {depth}")
+            }
+            Self::UnbalancedIndent => f.write_str("unbalanced or excessive indentation"),
             Self::HeaderNameMismatch { expected, found } => {
-                write!(f, ".qlex header language mismatch: expected `{expected}`, found `{found}`")
+                write!(f, "header language mismatch: expected `{expected}`, found `{found}`")
             }
             Self::HeaderVersionMismatch { expected, found } => {
-                write!(f, ".qlex header version mismatch: expected {expected}, found {found}")
+                write!(f, "header version mismatch: expected {expected}, found {found}")
             }
             Self::UnknownStringType { .. } => {
-                f.write_str(".qlex stream uses a string rule missing from the configuration")
+                f.write_str("stream uses a string rule missing from the configuration")
             }
             Self::UnconfiguredComment { kind } if kind.index() != 0 => {
-                write!(f, "missing marker {} for {}s", kind.index() + 1, Name::comment(*kind))
+                write!(f, "missing marker {} for {kind}s", kind.index() + 1)
             }
             Self::UnconfiguredComment { kind } => {
-                write!(f, "{}s are disabled in this configuration", Name::comment(*kind))
+                write!(f, "{kind}s are disabled in this configuration")
             }
             Self::UnexpectedTabs => {
-                f.write_str(".qlex stream contains tabs but the configuration requires spaces")
+                f.write_str("stream contains tabs but the configuration requires spaces")
             }
             Self::NoNewlineConfigured => {
-                f.write_str(".qlex stream contains a line break but no newline rule is enabled")
+                f.write_str("stream contains a line break but no newline rule is enabled")
             }
             Self::TokenOversize { tag, len, max } => {
                 let name = Name::token(*tag, config);

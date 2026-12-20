@@ -1,12 +1,12 @@
 mod diagnostics;
 mod limits;
 
-use core::num::NonZeroU32;
+use core::num::{NonZeroU8, NonZeroU32};
 
 use amplify::confined::{U8MAX, U16MAX, U32MAX};
 use amplify::io::traits::{Read, Write};
 use amplify::io::{ConfinedIoError, IoResult};
-use amplify::num::u4;
+use amplify::num::{u2, u4};
 use strict_encoding::{ReadRaw, StrictDecode, StrictReader};
 
 use super::Lexer;
@@ -61,6 +61,12 @@ impl<'a> DecodedItem<'a> {
         }
     }
 
+    const fn spaces(n: u8) -> Self { Self::ws(Whitespace::Spaces(NonZeroU8::new(n).unwrap())) }
+
+    const fn tabs(n: u8) -> Self { Self::ws(Whitespace::Tabs(NonZeroU8::new(n).unwrap())) }
+
+    const fn newline(n: u8) -> Self { Self::ws(Whitespace::Newline(NonZeroU8::new(n).unwrap())) }
+
     const fn ident(s: &'a str) -> Self {
         Self {
             token: Token::Ident,
@@ -68,10 +74,10 @@ impl<'a> DecodedItem<'a> {
         }
     }
 
-    const fn punct(s: &'a str) -> Self {
+    const fn punct(ch: char) -> Self {
         Self {
-            token: Token::Punct,
-            payload: s.as_bytes(),
+            token: Token::Punct(ch),
+            payload: &[],
         }
     }
 
@@ -96,7 +102,7 @@ fn parse_qlex<'a, const CAP: usize>(
     config: &Config,
     qlex: &'a [u8],
 ) -> (QlexHeader, [DecodedItem<'a>; CAP], usize) {
-    let mut out_items = [DecodedItem::ws(Whitespace::Spaces(1)); CAP];
+    let mut out_items = [DecodedItem::spaces(1); CAP];
     let mut reader = StrictReader::in_memory::<{ U32MAX }>(qlex);
     let header = QlexHeader::strict_decode(&mut reader).unwrap();
     let mut cursor_pos = qlex.len() - reader.into_cursor().remaining_slice().len();
@@ -107,9 +113,8 @@ fn parse_qlex<'a, const CAP: usize>(
         let mut r = StrictReader::in_memory::<{ U32MAX }>(rem);
         let token = Token::strict_decode(&mut r).unwrap();
         let payload_len = match token {
-            Token::Whitespace(_) => 0,
+            Token::Punct(_) | Token::Whitespace(_) => 0,
             Token::Ident => r.read_raw_len::<U8MAX>().unwrap(),
-            Token::Punct => r.read_raw_len::<{ Token::MAX_PUNCT_BYTES }>().unwrap(),
             Token::Comment(_) => r.read_raw_len::<MAX_TOKEN_LEN>().unwrap(),
             Token::String { ty } => {
                 let rule = &config.strings.get_by_id(ty).unwrap().1;
@@ -225,8 +230,8 @@ fn exact_wire_bytes_for_header_and_all_token_kinds() {
             0, 0,
         ]);
 
-        // Exact wire check: `fn` + ` ` + `=` + `'x'` + `"y"` + `{-c-}` + `\n`
-        let src = b"fn ='x'\"y\"{-c-}\n";
+        // Exact wire check: `fn` + ` ` + `+=` + `'x'` + `"y"` + `{-c-}` + `\n`
+        let src = b"fn +='x'\"y\"{-c-}\n";
         let mut out = [0u8; 128];
         let written = lex_once(&lexer, &src[..], &mut out[..], buf).unwrap() as usize;
 
@@ -235,13 +240,13 @@ fn exact_wire_bytes_for_header_and_all_token_kinds() {
             12, b'P', b'a', b'r', b's', b'e', b'l', b'T', b'o', b'n', b'g', b'u', b'e', 1, 0, 0, 0,
             0, 0, // Ident "fn" -> 0x10, u8 len 2, "fn"
             0x10, 2, b'f', b'n', // Whitespace::Spaces(1) -> [0x42, 1]
-            0x42, 1, // Punct "=" -> 0x20, u8 len 1, "="
-            0x20, 1, b'=',
+            0x42, 1, // Punct('+') + Punct('=') -> [0x20, '+'], [0x20, '=']
+            0x20, b'+', 0x20, b'=',
             // String { ty: 0 } ('single', 8bit -> u8 len 1) -> 0x50, 1, "x"
             0x50, 1, b'x',
             // String { ty: 1 } ('double', 16bit -> u16 LE len 1) -> 0x51, 1, 0,
             // "y"
-            0x51, 1, 0, b'y', // Comment::MultiLine -> 0x32, u24 LE len 1, "c"
+            0x51, 1, 0, b'y', // Comment::MultiLine(u2::ZERO) -> 0x32, u24 LE len 1, "c"
             0x32, 1, 0, 0, b'c', // Whitespace::Newline(1) -> [0x41, 1]
             0x41, 1,
         ];
@@ -302,57 +307,58 @@ fn parseltongue_sentinels_comments_strings_unicode_and_chunked_reads() {
         assert_eq!(hdr, cfg.header());
 
         let expected = [
-            DecodedItem::comment(Comment::DocSingleLine, " doc line"),
-            DecodedItem::ws(Whitespace::Newline(1)),
-            DecodedItem::comment(Comment::SingleLine, " regular line"),
-            DecodedItem::ws(Whitespace::Newline(1)), // `\n\r` coalesced as 1 lfcr newline
-            DecodedItem::comment(Comment::DocMultiLine, " doc block "),
-            DecodedItem::ws(Whitespace::Spaces(1)),
-            DecodedItem::comment(Comment::MultiLine, " block "),
-            DecodedItem::ws(Whitespace::Newline(1)),
+            DecodedItem::comment(Comment::DocSingleLine(u2::ZERO), " doc line"),
+            DecodedItem::newline(1),
+            DecodedItem::comment(Comment::SingleLine(u2::ZERO), " regular line"),
+            DecodedItem::newline(1), // `\n\r` coalesced as 1 lfcr newline
+            DecodedItem::comment(Comment::DocMultiLine(u2::ZERO), " doc block "),
+            DecodedItem::spaces(1),
+            DecodedItem::comment(Comment::MultiLine(u2::ZERO), " block "),
+            DecodedItem::newline(1),
             DecodedItem::ident("let"),
-            DecodedItem::ws(Whitespace::Spaces(1)),
+            DecodedItem::spaces(1),
             DecodedItem::ident("_λ1"),
-            DecodedItem::ws(Whitespace::Spaces(1)),
-            DecodedItem::punct("="),
-            DecodedItem::ws(Whitespace::Spaces(1)),
+            DecodedItem::spaces(1),
+            DecodedItem::punct('='),
+            DecodedItem::spaces(1),
             DecodedItem::string(0, "a\\'b"),
-            DecodedItem::ws(Whitespace::Spaces(1)),
-            DecodedItem::punct("+"),
-            DecodedItem::ws(Whitespace::Spaces(1)),
+            DecodedItem::spaces(1),
+            DecodedItem::punct('+'),
+            DecodedItem::spaces(1),
             DecodedItem::string(1, "c\\\"d\\\\"),
-            DecodedItem::ws(Whitespace::Spaces(1)),
-            DecodedItem::punct("+"),
-            DecodedItem::ws(Whitespace::Spaces(1)),
+            DecodedItem::spaces(1),
+            DecodedItem::punct('+'),
+            DecodedItem::spaces(1),
             DecodedItem::string(3, "raw\\`bt"),
-            DecodedItem::ws(Whitespace::Spaces(1)),
-            DecodedItem::punct("+"),
-            DecodedItem::ws(Whitespace::Spaces(1)),
+            DecodedItem::spaces(1),
+            DecodedItem::punct('+'),
+            DecodedItem::spaces(1),
             DecodedItem::string(2, "triple \\\"\"\" end"),
-            DecodedItem::ws(Whitespace::Newline(1)),
+            DecodedItem::newline(1),
             // `foo--inline\n`
             DecodedItem::ident("foo"),
-            DecodedItem::comment(Comment::SingleLine, "inline"),
-            DecodedItem::ws(Whitespace::Newline(1)),
+            DecodedItem::comment(Comment::SingleLine(u2::ZERO), "inline"),
+            DecodedItem::newline(1),
             // `a+-{--adj--}b x"str"y '' "" """""" {- -} --`
             DecodedItem::ident("a"),
-            DecodedItem::punct("+-"),
-            DecodedItem::comment(Comment::DocMultiLine, "adj"),
+            DecodedItem::punct('+'),
+            DecodedItem::punct('-'),
+            DecodedItem::comment(Comment::DocMultiLine(u2::ZERO), "adj"),
             DecodedItem::ident("b"),
-            DecodedItem::ws(Whitespace::Spaces(1)),
+            DecodedItem::spaces(1),
             DecodedItem::ident("x"),
             DecodedItem::string(1, "str"),
             DecodedItem::ident("y"),
-            DecodedItem::ws(Whitespace::Spaces(1)),
+            DecodedItem::spaces(1),
             DecodedItem::string(0, ""),
-            DecodedItem::ws(Whitespace::Spaces(1)),
+            DecodedItem::spaces(1),
             DecodedItem::string(1, ""),
-            DecodedItem::ws(Whitespace::Spaces(1)),
+            DecodedItem::spaces(1),
             DecodedItem::string(2, ""),
-            DecodedItem::ws(Whitespace::Spaces(1)),
-            DecodedItem::comment(Comment::MultiLine, " "),
-            DecodedItem::ws(Whitespace::Spaces(1)),
-            DecodedItem::comment(Comment::SingleLine, ""),
+            DecodedItem::spaces(1),
+            DecodedItem::comment(Comment::MultiLine(u2::ZERO), " "),
+            DecodedItem::spaces(1),
+            DecodedItem::comment(Comment::SingleLine(u2::ZERO), ""),
         ];
         assert_eq!(&items[..count], &expected[..]);
     });
@@ -368,7 +374,7 @@ fn tab_join_true_vs_false_and_newline_coalescing() {
         let mut out = [0u8; 64];
         let n = lex_once(&lex_join, &b"  \t "[..], &mut out[..], buf).unwrap() as usize;
         let (_, items, count) = parse_qlex::<8>(&cfg_join, &out[..n]);
-        assert_eq!(&items[..count], &[DecodedItem::ws(Whitespace::Spaces(7))]);
+        assert_eq!(&items[..count], &[DecodedItem::spaces(7)]);
 
         // 2. tab.join == false, spaces == 4: "  \t\t " -> Spaces(2), Tabs(2),
         //    Spaces(1).
@@ -378,16 +384,16 @@ fn tab_join_true_vs_false_and_newline_coalescing() {
         let n2 = lex_once(&lex_nojoin, &b"  \t\t "[..], &mut out[..], buf).unwrap() as usize;
         let (_, items2, count2) = parse_qlex::<8>(&cfg_nojoin, &out[..n2]);
         assert_eq!(&items2[..count2], &[
-            DecodedItem::ws(Whitespace::Spaces(2)),
-            DecodedItem::ws(Whitespace::Tabs(2)),
-            DecodedItem::ws(Whitespace::Spaces(1)),
+            DecodedItem::spaces(2),
+            DecodedItem::tabs(2),
+            DecodedItem::spaces(1),
         ]);
 
         // 3. Newline coalescing: "\n\r" (1 lfcr) + "\r" (1 cr) + "\n" (1 lf) =
         //    Newline(3)
         let n3 = lex_once(&lex_join, &b"\n\r\r\n"[..], &mut out[..], buf).unwrap() as usize;
         let (_, items3, count3) = parse_qlex::<8>(&cfg_join, &out[..n3]);
-        assert_eq!(&items3[..count3], &[DecodedItem::ws(Whitespace::Newline(3))]);
+        assert_eq!(&items3[..count3], &[DecodedItem::newline(3)]);
 
         // With crlf = true and lfcr = false: "\r\n\r\n" = Newline(2)
         let mut cfg_crlf = build_parseltongue_config();
@@ -396,7 +402,7 @@ fn tab_join_true_vs_false_and_newline_coalescing() {
         let lex_crlf = Lexer::new(cfg_crlf.clone()).unwrap();
         let n4 = lex_once(&lex_crlf, &b"\r\n\r\n"[..], &mut out[..], buf).unwrap() as usize;
         let (_, items4, count4) = parse_qlex::<8>(&cfg_crlf, &out[..n4]);
-        assert_eq!(&items4[..count4], &[DecodedItem::ws(Whitespace::Newline(2))]);
+        assert_eq!(&items4[..count4], &[DecodedItem::newline(2)]);
     });
 }
 
@@ -485,6 +491,7 @@ fn newline_unindent_strips_common_indent_and_handles_tabs_and_lfcr() {
         },
         strings: tight_strings,
         comments: CommentsConfig::default(),
+        post_process: Default::default(),
     };
     let tight_lexer = Lexer::new(tight_cfg).unwrap();
     with_token_buf(|buf| {
@@ -501,7 +508,6 @@ fn newline_unindent_strips_common_indent_and_handles_tabs_and_lfcr() {
 #[test]
 fn sixteen_char_unicode_sentinel_lookahead_stops_punct_exactly() {
     let sixteen_crabs = "🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀";
-    let fifteen_crabs = "🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀";
     let mut strings = StringRules::new();
     strings
         .insert(AsciiName::try_from_str("crab16").unwrap(), StringConfig {
@@ -520,6 +526,7 @@ fn sixteen_char_unicode_sentinel_lookahead_stops_punct_exactly() {
         whitespace: WhitespaceConfig::default(),
         strings,
         comments: CommentsConfig::default(),
+        post_process: Default::default(),
     };
     let lexer = Lexer::new(cfg.clone()).unwrap();
     assert_eq!(lexer.sentinels().lookahead_chars(), 16);
@@ -531,12 +538,11 @@ fn sixteen_char_unicode_sentinel_lookahead_stops_punct_exactly() {
     with_token_buf(|buf| {
         let mut out = [0u8; 256];
         let n = lex_once(&lexer, src.as_bytes(), &mut out[..], buf).unwrap() as usize;
-        let (_, items, count) = parse_qlex::<8>(&cfg, &out[..n]);
-        assert_eq!(&items[..count], &[
-            DecodedItem::punct(fifteen_crabs),
-            DecodedItem::ws(Whitespace::Spaces(1)),
-            DecodedItem::string(7, "ok"),
-        ]);
+        let (_, items, count) = parse_qlex::<24>(&cfg, &out[..n]);
+        let mut expected = [DecodedItem::punct('🦀'); 17];
+        expected[15] = DecodedItem::spaces(1);
+        expected[16] = DecodedItem::string(7, "ok");
+        assert_eq!(&items[..count], &expected);
     });
 }
 
@@ -562,23 +568,26 @@ fn root_parseltongue_toml_file_loads_into_lexer_and_lexes_program() {
         assert_eq!(hdr.name.as_str(), "ParselTongue");
         assert_eq!(hdr.version, Version::new(1, 0, 0));
         assert_eq!(&items[..count], &[
-            DecodedItem::comment(Comment::DocSingleLine, " Module docs"),
-            DecodedItem::ws(Whitespace::Newline(1)),
+            DecodedItem::comment(Comment::DocSingleLine(u2::ZERO), " Module docs"),
+            DecodedItem::newline(1),
             DecodedItem::ident("def"),
-            DecodedItem::ws(Whitespace::Spaces(1)),
+            DecodedItem::spaces(1),
             DecodedItem::ident("greet"),
-            DecodedItem::punct("("),
+            DecodedItem::punct('('),
             DecodedItem::ident("name"),
-            DecodedItem::punct(")"),
-            DecodedItem::ws(Whitespace::Spaces(1)),
-            DecodedItem::punct("="),
-            DecodedItem::ws(Whitespace::Newline(1)),
-            DecodedItem::ws(Whitespace::Spaces(4)),
-            DecodedItem::comment(Comment::SingleLine, " join tab (4) + 2 spaces = 6 spaces"),
-            DecodedItem::ws(Whitespace::Newline(1)),
-            DecodedItem::ws(Whitespace::Spaces(6)),
+            DecodedItem::punct(')'),
+            DecodedItem::spaces(1),
+            DecodedItem::punct('='),
+            DecodedItem::newline(1),
+            DecodedItem::spaces(4),
+            DecodedItem::comment(
+                Comment::SingleLine(u2::ZERO),
+                " join tab (4) + 2 spaces = 6 spaces"
+            ),
+            DecodedItem::newline(1),
+            DecodedItem::spaces(6),
             DecodedItem::string(2, "\nHello, \\\"world\\\"!\n"),
-            DecodedItem::ws(Whitespace::Newline(1)),
+            DecodedItem::newline(1),
         ]);
     });
 }
@@ -646,6 +655,7 @@ fn custom_numeric_limits_select_canonical_wire_prefix_and_enforce_exact_bounds()
             multiline: DelimPair::try_from_strs("/*", "*/").unwrap().into(),
             doc_multiline: Default::default(),
         },
+        post_process: Default::default(),
     };
     let hdr_len = 1 + 3 + 6; // [3, 'l', 'i', 'm', 1,0, 0,0, 0,0] = 10 bytes
     let lexer = Lexer::new(cfg).unwrap();
@@ -808,27 +818,21 @@ fn mandatory_non_splitting_limits_for_whitespace_ident_and_punct() {
             })
         );
 
-        // 5. Punct: 32 chars succeeds (including 32 * 4-byte '🦀' = 128 bytes);
-        //    33 chars fails!
-        assert!(
-            lex_once(&lex_join, RepeatBytes::new(b"", b'+', 32, b""), &mut out[..], buf).is_ok()
-        );
-        assert_eq!(
-            lex_once(&lex_join, RepeatBytes::new(b"", b'+', 33, b""), &mut out[..], buf),
-            Err(LexError::TokenOversize { tag: 0x20, max: 32 })
-        );
+        // 5. Punct: emitted as single-char `Token::Punct(char)` tokens (`[0x20,
+        //    utf8...]`), exempt from `ConsecutiveSameToken`, so arbitrary
+        //    punctuation runs succeed!
+        let n_plus = lex_once(&lex_join, RepeatBytes::new(b"", b'+', 40, b""), &mut out[..], buf)
+            .unwrap() as usize;
+        assert_eq!(n_plus, 19 + 40 * 2);
+        assert_eq!(&out[19..23], &[0x20, b'+', 0x20, b'+']);
 
         let mut crabs = [0u8; 33 * 4];
         for i in 0..33 {
             crabs[i * 4..i * 4 + 4].copy_from_slice("🦀".as_bytes());
         }
-        let n_crabs = lex_once(&lex_join, &crabs[..32 * 4], &mut out[..], buf).unwrap() as usize;
-        assert_eq!(&out[19..21], &[0x20, 128]);
-        assert_eq!(n_crabs, 19 + 2 + 128);
-        assert_eq!(
-            lex_once(&lex_join, &crabs[..33 * 4], &mut out[..], buf),
-            Err(LexError::TokenOversize { tag: 0x20, max: 32 })
-        );
+        let n_crabs = lex_once(&lex_join, &crabs[..], &mut out[..], buf).unwrap() as usize;
+        assert_eq!(&out[19..24], &[0x20, 0xF0, 0x9F, 0xA6, 0x80]);
+        assert_eq!(n_crabs, 19 + 33 * 5);
     });
 }
 
@@ -888,13 +892,13 @@ fn rejects_consecutive_same_type_and_subtype_and_malformed_inputs() {
         assert_eq!(
             lex_once(&lexer, &b"{- unterminated"[..], &mut out[..], buf),
             Err(LexError::UnterminatedComment {
-                kind: Comment::MultiLine,
+                kind: Comment::MultiLine(u2::ZERO),
             })
         );
         assert_eq!(
             lex_once(&lexer, &b"{-- unterminated -}"[..], &mut out[..], buf),
             Err(LexError::UnterminatedComment {
-                kind: Comment::DocMultiLine,
+                kind: Comment::DocMultiLine(u2::ZERO),
             })
         );
 

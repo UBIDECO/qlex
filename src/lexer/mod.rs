@@ -8,18 +8,19 @@ mod unindent;
 #[cfg(test)]
 mod tests;
 
-use core::num::NonZeroU32;
+use core::num::{NonZeroU8, NonZeroU32};
 
-use amplify::confined::{U8MAX, U16MAX};
+use amplify::confined::{U8MAX, U32MAX};
+use amplify::io::ConfinedWriter;
 #[cfg(feature = "std")]
 use amplify::io::StdIo;
 use amplify::io::traits::{Read, Write};
-use amplify::io::{ConfinedWriter, LargeWriter};
-use strict_encoding::{StrictEncode, StrictWriter, WriteRaw};
+use strict_encoding::{StrictEncode, StrictWriter};
 
 use self::scanner::LookaheadScanner;
 use self::unindent::unindent_in_place;
-use crate::config::{Config, Limit, StringConfig};
+use crate::config::{Config, StringConfig};
+use crate::decoder::flush_retry_interrupted;
 use crate::error::{ConfigError, LexDiagnostic, LexError, LexFailure, SourceSpan};
 use crate::sentinel::{SentinelKind, SentinelTable};
 use crate::token::{Comment, Token, Whitespace};
@@ -33,9 +34,8 @@ use crate::{MAX_TOKEN_LEN, TokenBuf};
 /// resolves prefix-overlapping delimiters via a config-derived `N`-character
 /// lookahead window, stages variable-length payloads in the caller-supplied
 /// reusable `&mut [u8; 1 << 20]` buffer, enforces mandatory non-splitting token
-/// bounds and the no-consecutive-same-tag invariant, and emits strict-encoded
-/// `.qlex` output bounded by `U32MAX` bytes via
-/// [`StrictWriter<LargeWriter<W>>`].
+/// bounds and restrictions on repeated tags, and emits strict-encoded
+/// `.qlex` output bounded by `U32MAX` bytes via [`StrictWriter::stream`].
 #[derive(Clone, PartialEq, Eq, Debug, Getters)]
 pub struct Lexer {
     /// Validated language configuration owned by this lexer.
@@ -82,7 +82,7 @@ impl Lexer {
             max_errors,
             count: 0,
         };
-        let mut writer = StrictWriter::with(LargeWriter::new(output));
+        let mut writer = StrictWriter::stream::<U32MAX>(output);
         self.config.header().strict_encode(&mut writer)?;
         let mut last_tag = None;
 
@@ -103,7 +103,7 @@ impl Lexer {
                 continue;
             }
             let tag = token.tag_byte();
-            if last_tag.replace(tag) == Some(tag) {
+            if last_tag.replace(tag) == Some(tag) && tag != Token::TAG_PUNCT {
                 let span = SourceSpan {
                     start,
                     end: scan.scanner.position(),
@@ -111,7 +111,10 @@ impl Lexer {
                 scan.error(LexError::ConsecutiveSameToken { tag }, span)?;
             }
             if scan.count == 0 {
-                self.emit_token(&mut writer, token, &buf[..len])?;
+                token.strict_encode(&mut writer)?;
+                if let Some(text) = self.sentinels.text(&self.config, token, &buf[..len]) {
+                    text.strict_encode(&mut writer)?;
+                }
             }
         }
 
@@ -122,7 +125,7 @@ impl Lexer {
             });
         }
         let mut writer = writer.unbox();
-        writer.flush()?;
+        flush_retry_interrupted(&mut writer)?;
         Ok(u64::from(writer.count_u32()))
     }
 
@@ -140,34 +143,27 @@ impl Lexer {
     ) -> Result<u64, LexFailure> {
         self.lex(StdIo::new(input), StdIo::new(output), buf, max_errors, report)
     }
+}
 
-    fn emit_token(
+#[cfg(feature = "std")]
+impl Lexer {
+    /// Lexes source into a `.qlex` file, which starts with the `QLEX`
+    /// signature followed by the stream of [`Self::lex`]. Only a file gets a
+    /// signature. Buffers the writes and returns the number of bytes
+    /// written. Diagnostics and failures are those of [`Self::lex`].
+    pub fn lex_file<R: std::io::Read>(
         &self,
-        writer: &mut impl WriteRaw,
-        token: Token,
-        payload: &[u8],
-    ) -> Result<(), LexError> {
-        token.strict_encode(&mut *writer)?;
-        let limit = match token {
-            Token::Whitespace(_) => return Ok(()),
-            Token::Ident | Token::Punct => Limit::BITS_8,
-            Token::Comment(_) => Limit::MAX,
-            Token::String { ty } => {
-                self.sentinels
-                    .rule_for_id(&self.config, ty)
-                    .unwrap()
-                    .1
-                    .limit
-            }
-        };
-        match limit.len_prefix_bytes() {
-            1 => writer.write_raw_len::<U8MAX>(payload.len())?,
-            2 => writer.write_raw_len::<U16MAX>(payload.len())?,
-            3 => writer.write_raw_len::<MAX_TOKEN_LEN>(payload.len())?,
-            _ => unreachable!(),
-        }
-        writer.write_raw::<MAX_TOKEN_LEN>(payload)?;
-        Ok(())
+        input: R,
+        output: &std::fs::File,
+        buf: &mut TokenBuf,
+        max_errors: NonZeroU32,
+        report: impl FnMut(LexDiagnostic),
+    ) -> Result<u64, LexFailure> {
+        let format = crate::StreamFormat::Qlex;
+        format.write_magic(output).map_err(LexError::from)?;
+        let output = std::io::BufWriter::new(output);
+        let written = self.lex_std(input, output, buf, max_errors, report)?;
+        Ok(written + format.magic().len() as u64)
     }
 }
 
@@ -216,12 +212,11 @@ impl<R: Read, F: FnMut(LexDiagnostic)> Scan<'_, R, F> {
             return Ok(None);
         };
         let Some(sentinel) = self.lexer.sentinels.match_sentinel(window) else {
-            let token = if is_punct_char(first) {
-                Token::Punct
-            } else {
-                Token::Ident
-            };
-            return Ok(Some((token, self.scan_run(token, buf)?)));
+            if is_punct_char(first) {
+                self.scanner.consume(1);
+                return Ok(Some((Token::Punct(first), 0)));
+            }
+            return Ok(Some((Token::Ident, self.scan_ident(buf)?)));
         };
         let scanned = match sentinel.kind() {
             kind @ (SentinelKind::Space | SentinelKind::Tab | SentinelKind::Newline) => {
@@ -276,7 +271,7 @@ impl<R: Read, F: FnMut(LexDiagnostic)> Scan<'_, R, F> {
                 if count > U8MAX {
                     self.error(
                         LexError::TokenOversize {
-                            tag: make_token(1).tag_byte(),
+                            tag: make_token(NonZeroU8::MIN).tag_byte(),
                             max: U8MAX,
                         },
                         span,
@@ -284,17 +279,16 @@ impl<R: Read, F: FnMut(LexDiagnostic)> Scan<'_, R, F> {
                 }
             }
         }
-        Ok(make_token(count.min(U8MAX) as u8))
+        let count = NonZeroU8::new(count.min(U8MAX) as u8).expect("matched whitespace");
+        Ok(make_token(count))
     }
 
-    fn scan_run(&mut self, token: Token, buf: &mut TokenBuf) -> Result<usize, LexFailure> {
-        let punct = token == Token::Punct;
-        let limit = if punct { Token::MAX_PUNCT_BYTES } else { U8MAX };
-        let mut payload = Payload::new(token, &mut buf[..limit]);
+    fn scan_ident(&mut self, buf: &mut TokenBuf) -> Result<usize, LexFailure> {
+        let mut payload = Payload::new(Token::Ident, &mut buf[..U8MAX]);
         loop {
             let window = self.scanner.fill()?;
             let Some(&ch) = window.first() else { break };
-            if self.lexer.sentinels.match_sentinel(window).is_some() || is_punct_char(ch) != punct {
+            if self.lexer.sentinels.match_sentinel(window).is_some() || is_punct_char(ch) {
                 break;
             }
             self.stage(&mut payload, ch)?;
@@ -461,11 +455,7 @@ impl<R: Read, F: FnMut(LexDiagnostic)> Scan<'_, R, F> {
         }
         let mut utf8 = [0; 4];
         let bytes = ch.encode_utf8(&mut utf8).as_bytes();
-        let size = if payload.tag == Token::TAG_PUNCT {
-            1
-        } else {
-            bytes.len()
-        };
+        let size = bytes.len();
         if size > payload.remaining {
             payload.oversized = true;
             self.error(
@@ -483,8 +473,7 @@ impl<R: Read, F: FnMut(LexDiagnostic)> Scan<'_, R, F> {
     }
 }
 
-/// Punctuation is limited in scalars. All other payload limits count UTF-8
-/// bytes.
+/// Variable-length payload staging counted in UTF-8 bytes.
 struct Payload<'a> {
     writer: ConfinedWriter<&'a mut [u8], 0, MAX_TOKEN_LEN>,
     tag: u8,
@@ -495,11 +484,7 @@ struct Payload<'a> {
 
 impl<'a> Payload<'a> {
     fn new(token: Token, buf: &'a mut [u8]) -> Self {
-        let max = if token == Token::Punct {
-            Token::MAX_PUNCT_CHARS
-        } else {
-            buf.len()
-        };
+        let max = buf.len();
         Self {
             writer: ConfinedWriter::new(buf),
             tag: token.tag_byte(),

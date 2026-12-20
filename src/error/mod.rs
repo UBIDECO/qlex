@@ -1,6 +1,7 @@
 //! Unified `no_std` / `no_alloc` error types for `qlex`.
 
 mod display;
+mod post;
 
 use core::num::ParseIntError;
 use core::str::Utf8Error;
@@ -10,34 +11,41 @@ use amplify::confined;
 pub use amplify::confined::ConfinedAsciiError as AsciiNameError;
 use amplify::io::IoError;
 use amplify::num::u4;
+pub use post::{PostDiagnostic, PostError, PostFailure};
 use strict_encoding::DecodeError;
 
-use crate::header::{LangName, Version};
+use crate::header::{LangName, StreamFormat, Version};
 use crate::token::Comment;
 
-/// Errors occurring when constructing, parsing, or decoding a [`Limit`](crate::Limit)
-/// byte-length bound.
+/// Errors constructing or parsing a [`Limit`](crate::Limit).
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug, Display, Error, From)]
 #[display(doc_comments)]
 pub enum LimitError {
-    /// token byte limit must be at least 1 (got 0)
+    /// limit must be at least 1
     Zero,
-    /// token byte limit {value} exceeds maximum {max}
+    /// limit {value} exceeds the maximum of {max}
     Oversize {
-        /// Attempted byte limit.
+        /// Requested limit.
         value: u64,
-        /// Maximum supported byte limit (`MAX_TOKEN_LEN`).
+        /// Largest supported limit.
         max: u32,
     },
-    /// bit-width limit shortcut `{bits}bit` is out of range (expected 1..=20)
+    /// bit width `{bits}bit` is out of range (expected 1bit to {max}bit)
     InvalidBitWidth {
-        /// Attempted bit width `N`.
+        /// Requested bit width.
         bits: u32,
+        /// Widest supported bit width.
+        max: u32,
     },
-    /// invalid limit syntax (expected integer 1..=1048576 or `<1..=20>bit`)
+    /// invalid limit (expected a positive number or a bit width such as `8bit`)
     #[from(ParseIntError)]
     InvalidSyntax,
 }
+
+/// unknown bracket preset (expected an opening delimiter or a preset name)
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug, Display, Error)]
+#[display(doc_comments)]
+pub struct UnknownBracket;
 
 /// Errors occurring when validating a lexer/decoder configuration.
 #[derive(Clone, Eq, PartialEq, Hash, Debug, Display, Error, From)]
@@ -46,9 +54,6 @@ pub enum ConfigError {
     /// invalid configuration name: {0}
     #[from]
     InvalidName(AsciiNameError),
-    /// invalid string limit in configuration: {0}
-    #[from]
-    InvalidLimit(LimitError),
     /// max_len.chars must be in 1..={max} (got {chars})
     InvalidMaxLen {
         /// Requested character bound.
@@ -77,7 +82,8 @@ pub enum ConfigError {
         /// Maximum supported sentinel length in Unicode scalar values.
         max_chars: usize,
     },
-    /// whitespace.tab.spaces must be non-zero when joining tabs or unindenting
+    /// whitespace.tab.spaces must be non-zero when joining tabs, unindenting or
+    /// processing indentation
     ZeroTabSpaces,
     /// at least one newline sequence must be enabled in whitespace config
     NoNewlineEnabled,
@@ -133,8 +139,9 @@ pub enum LexError {
     },
 }
 
-/// A position in the original source, before whitespace normalization.
-/// One-based coordinates can reach `u32::MAX + 1` at the end of a stream.
+/// A source position. Lexing uses the original input and post-processing uses
+/// normalized text. One-based coordinates can reach `u32::MAX + 1` at the end
+/// of a stream.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
 pub struct SourcePosition {
     /// Zero-based byte offset from the start of the stream.
@@ -146,7 +153,7 @@ pub struct SourcePosition {
     pub column: u64,
 }
 
-/// Half-open range in the original input.
+/// Half-open range of source positions.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
 pub struct SourceSpan {
     /// First position in the range.
@@ -166,9 +173,10 @@ pub struct LexDiagnostic {
 
 /// Unsuccessful lexing. Discard any output already written.
 #[derive(Clone, Eq, PartialEq, Debug, Display, Error, From)]
+#[display(doc_comments)]
 pub enum LexFailure {
-    /// Source diagnostics were delivered through the callback.
-    #[display("lexing failed with {count} reported source error(s)")]
+    /// lexing failed with {count} source error(s) reported through the
+    /// callback
     Reported {
         /// Number of callbacks made for this stream.
         count: u32,
@@ -182,8 +190,7 @@ pub enum LexFailure {
     Fatal(LexError),
 }
 
-/// Errors occurring when decoding a `.qlex` binary stream back into source code
-/// (`Decoder`).
+/// Errors validating a `.qlex` or `.plex` stream and reconstructing its source.
 // `no_alloc` support precludes boxing inline `LangName` (`HeaplessString<255>`) fields.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Eq, PartialEq, Debug, Error, From)]
@@ -197,18 +204,46 @@ pub enum DecodeStreamError {
     #[from]
     #[cfg_attr(feature = "std", from(std::io::Error))]
     Io(IoError),
+    /// A file is too short for a signature or starts with an unknown one.
+    InvalidMagic,
+    /// A file has a different format than the required one.
+    FormatMismatch {
+        /// Format required by the caller.
+        expected: StreamFormat,
+        /// Format named by the signature of the file.
+        found: StreamFormat,
+    },
+    /// A post-processing record appeared in a raw lexical stream.
+    UnexpectedPlexToken {
+        /// The offending wire tag.
+        tag: u8,
+    },
+    /// A bracket uses a preset disabled by the configuration.
+    UnconfiguredBracket {
+        /// Disabled bracket kind.
+        kind: crate::config::BracketKind,
+    },
+    /// A bracket has the wrong kind or depth, exceeds the depth bound,
+    /// or is still open at EOF.
+    UnbalancedBracket {
+        /// Zero-based depth of the offending bracket.
+        depth: u16,
+    },
+    /// An indent or dedent exceeds the stack bounds, or an indent is
+    /// still open at EOF.
+    UnbalancedIndent,
     /// The language in the header differs from the configured language.
     HeaderNameMismatch {
         /// Language name expected by `Config`.
         expected: LangName,
-        /// Language name decoded from `.qlex` stream header.
+        /// Language name decoded from the stream header.
         found: LangName,
     },
     /// The language version differs from the configured version.
     HeaderVersionMismatch {
         /// Version expected by `Config`.
         expected: Version,
-        /// Version decoded from `.qlex` stream header.
+        /// Version decoded from the stream header.
         found: Version,
     },
     /// The stream uses a string rule absent from the configuration.
@@ -267,10 +302,11 @@ amplify::stringly::impl_into_stringly_standard!(DecodeStreamError);
 mod tests {
     use core::error::Error as CoreError;
     use core::fmt::{self, Write};
+    use core::num::NonZeroU8;
 
     use amplify::confined;
     use amplify::io::{ErrorKind, IoError};
-    use amplify::num::u4;
+    use amplify::num::{u2, u4};
     use strict_encoding::DecodeError;
 
     use super::{AsciiNameError, ConfigError, DecodeStreamError, LexError, LimitError};
@@ -314,16 +350,24 @@ mod tests {
     fn token_names_and_length_units_use_the_active_configuration_without_allocation() {
         let config = build_parseltongue_config();
         for (token, max, expected) in [
-            (Token::Punct, 32, "punctuation sequence exceeds the limit of 32 characters"),
-            (Token::Whitespace(Whitespace::Spaces(1)), 255, "more than 255 consecutive spaces"),
-            (Token::Whitespace(Whitespace::Tabs(1)), 255, "more than 255 consecutive tabs"),
+            (Token::Punct('+'), 1, "punctuation token exceeds the limit of 1 character"),
             (
-                Token::Whitespace(Whitespace::Newline(1)),
+                Token::Whitespace(Whitespace::Spaces(NonZeroU8::MIN)),
+                255,
+                "more than 255 consecutive spaces",
+            ),
+            (
+                Token::Whitespace(Whitespace::Tabs(NonZeroU8::MIN)),
+                255,
+                "more than 255 consecutive tabs",
+            ),
+            (
+                Token::Whitespace(Whitespace::Newline(NonZeroU8::MIN)),
                 255,
                 "more than 255 consecutive line breaks",
             ),
             (
-                Token::Comment(Comment::DocSingleLine),
+                Token::Comment(Comment::DocSingleLine(u2::ZERO)),
                 8,
                 "single-line documentation comment exceeds the limit of 8 bytes",
             ),
@@ -389,7 +433,7 @@ mod tests {
         let missing = DecodeStreamError::UnknownStringType { ty: u4::with(15) };
         assert_eq!(
             StackText::render(&missing.display_with(&config)).as_str(),
-            ".qlex stream uses a string rule missing from the configuration"
+            "stream uses a string rule missing from the configuration"
         );
     }
 
@@ -405,15 +449,15 @@ mod tests {
         assert_core_error(&lim_err);
         assert_eq!(
             StackText::render(&lim_err).as_str(),
-            "token byte limit 1048577 exceeds maximum 1048576"
+            "limit 1048577 exceeds the maximum of 1048576"
         );
 
         let parse_int_err = "abc".parse::<u32>().unwrap_err();
         assert_eq!(LimitError::from(parse_int_err), LimitError::InvalidSyntax);
 
-        let cfg_err = ConfigError::from(lim_err);
+        let cfg_err = ConfigError::InvalidMaxLen { chars: 17, max: 16 };
         assert_core_error(&cfg_err);
-        assert!(StackText::render(&cfg_err).as_str().contains("1048577"));
+        assert!(StackText::render(&cfg_err).as_str().contains("got 17"));
         assert_eq!(
             StackText::render(&ConfigError::DuplicateRuleName).as_str(),
             "duplicate string rule name in configuration"
@@ -449,7 +493,7 @@ mod tests {
         );
 
         let lex_unterm_comment = LexError::UnterminatedComment {
-            kind: Comment::DocMultiLine,
+            kind: Comment::DocMultiLine(u2::ZERO),
         };
         assert_eq!(
             StackText::render(&lex_unterm_comment).as_str(),
@@ -484,7 +528,7 @@ mod tests {
         }
 
         let dec_consec = DecodeStreamError::ConsecutiveSameToken {
-            tag: Token::Comment(Comment::MultiLine).tag_byte(),
+            tag: Token::Comment(Comment::MultiLine(u2::ZERO)).tag_byte(),
         };
         assert_core_error(&dec_consec);
         assert_eq!(
@@ -493,7 +537,7 @@ mod tests {
         );
 
         let dec_unconf = DecodeStreamError::UnconfiguredComment {
-            kind: Comment::SingleLine,
+            kind: Comment::SingleLine(u2::ZERO),
         };
         assert_eq!(
             StackText::render(&dec_unconf).as_str(),
@@ -520,7 +564,7 @@ mod tests {
         {
             use alloc::string::String;
             assert!(String::from(lim_err).contains("1048577"));
-            assert!(String::from(cfg_err).contains("1048577"));
+            assert!(String::from(cfg_err).contains("got 17"));
             assert_eq!(
                 String::from(lex_unterm_comment),
                 "unterminated multi-line documentation comment"

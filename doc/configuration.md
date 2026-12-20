@@ -29,7 +29,8 @@ multiline = { start = "/*", end = "*/" }
 ```
 
 `name`, `version` and `whitespace` are required. `strings` and `comments`
-default to empty. Unknown fields in configuration structs cause a parse error.
+default to empty. [Post-processing](#post-processing) is optional.
+Unknown fields in configuration structs cause a parse error.
 
 | Field | Constraints |
 | --- | --- |
@@ -39,8 +40,8 @@ default to empty. Unknown fields in configuration structs cause a parse error.
 | Delimiters, comment markers and escape prefixes | Each contains 1–16 Unicode scalar values and at most 64 UTF-8 bytes. |
 
 Parsing checks individual field types and byte bounds. Call `Config::validate()`
-to check the rules together, or construct a `Lexer` or `Decoder` to validate
-and use them in one step. Validation checks marker lengths in Unicode scalars,
+to check the rules together, or construct a `Lexer`, `PostProcessor` or `Decoder`
+to validate and use them in one step. Validation checks marker lengths in Unicode scalars,
 rejects duplicate string IDs and catches duplicate top-level markers, including
 collisions with active whitespace.
 
@@ -48,20 +49,20 @@ collisions with active whitespace.
 
 A sentinel is a character sequence that starts a token or has a special
 meaning inside one. The lexer checks the longest matching top-level sentinel
-at each position, including within runs of identifiers or punctuation. In
+at each position, including within an identifier run. In
 ParselTongue, `---` wins over `--`, and `foo--note` splits into the identifier
 `foo` and a line comment containing `note`.
 
-When no sentinel matches, ASCII punctuation except `_` and Unicode punctuation
-and symbols (categories `P*` and `S*`) form punctuation runs. Other characters
-form identifier runs, including digits and `_`. For example, `λ_2+=1` gives
-`λ_2`, `+=` and `1`. The classifier uses the table identified by
+When no sentinel matches, the lexer emits one `Punct(char)` per ASCII punctuation
+character except `_` and per Unicode punctuation or symbol (categories `P*`
+and `S*`). Other characters form identifier runs, including digits and `_`.
+For example, `λ_2+=1` gives `λ_2`, `+`, `=` and `1`.
+The classifier uses the table identified by
 `qlex::UNICODE_VERSION`. It does not apply a general Unicode whitespace rule.
 
-Runs must fit in a single token. An identifier can occupy 255 UTF-8 bytes,
-punctuation can contain 32 Unicode scalars, and a whitespace count can reach
-255. Longer runs fail. Two consecutive tokens with the same wire tag also
-fail, even when both are short. ParselTongue rejects `'a''b'` but accepts
+An identifier can occupy 255 UTF-8 bytes and a whitespace count can reach
+255. Longer runs fail. Only punctuation tokens can repeat the same wire tag
+consecutively in `.qlex`. ParselTongue rejects `'a''b'` but accepts
 `'a'"b"` because the second string uses a different rule ID.
 
 ## Whitespace and reconstruction
@@ -128,7 +129,7 @@ contain one character and two payload bytes. Empty strings are allowed.
 - With `error = false`, `chars` can be 1–16. The lexer checks for a closing
   delimiter within that bound before consuming the opener. If the check fails,
   it tries shorter matching markers and then ordinary tokenization. For
-  example, `&'static` becomes punctuation `&'` and identifier `static`.
+  example, `&'static` becomes punctuation `&` and `'` followed by identifier `static`.
   An enabled line ending ends the search for a single-line literal.
 
 Omitting `max_len` leaves the byte limit as the only length check.
@@ -151,7 +152,6 @@ For example, `"8bit"`, `"255"` and `255` all produce the same
 | `1048576` | 1,048,576 | 3 bytes |
 
 Use `1048576` or `Limit::MAX` for a full 1 MiB. A `"24bit"` shortcut is invalid.
-Rust's `Limit::BITS_24` exceeds the buffer size and fails configuration validation.
 Outer delimiters do not count toward the limit. Escape sequences do.
 
 ### Removing indentation
@@ -193,3 +193,77 @@ the original markers. Serde writes a single marker in the scalar or table form.
 Each comment can hold up to 1 MiB of UTF-8 excluding its markers. Within
 comment and string payloads, tabs and line endings are preserved except for
 the explicit string indentation transformation.
+
+## Post-processing
+
+Add a `[post-process]` table to the language configuration and pass
+`--post-process` to `qlex lex` to produce a `.plex` file. The second pass
+reads the normalized tokens. It preserves all whitespace, comments and strings.
+Decoding either the `.qlex` or the `.plex` file yields identical source.
+
+```toml
+[post-process]
+brackets = ["(", "[", "{", "[|", "<|", "⟦", "angles", "ceil", "floor"]
+max-bracket-depth = "16bit"
+indent = true
+punct-continuation = true
+```
+
+| Field | Default | Effect |
+| --- | --- | --- |
+| `brackets` | `[]` | Match the selected pairs and report stray, mismatched or unclosed brackets. |
+| `max-bracket-depth` | `"16bit"` | Limit simultaneously open brackets to 1–65,535. Write a number or a bit width from `"1bit"` to `"16bit"`, as for [byte limits](#byte-limits). The [Rust API](library.md#post-process-a-stream) also sets a stack capacity. |
+| `indent` | `false` | Insert layout markers. Requires an enabled newline and a positive `whitespace.tab.spaces`. |
+| `punct-continuation` | `false` | With `indent`, continue a logical line across a break touching punctuation or a bracket. |
+
+### Bracket presets
+
+Use the **opening** characters or the lowercase name of the pair. A name is
+a plural noun, followed after a hyphen by what tells a variant apart.
+`bold` selects the white or doubled variant, so `brackets` is `[]` and
+`brackets-bold` is `⟦⟧`. `angular` is the ASCII pair `<>` and `angles` is
+`⟨⟩`. In TOML, `"angles"` and `"⟨"` select the same pair. Listing the same
+pair twice is an error. The table gives decimal wire IDs, pairs and names
+in matching order.
+
+| IDs | Pairs | Names |
+| --- | --- | --- |
+| 0–3 | `()` `[]` `{}` `<>` | `parentheses`, `brackets`, `braces`, `angular` |
+| 4–7 | `(\|\|)` `[\|\|]` `{\|\|}` `<\|\|>` | `parentheses-bar`, `brackets-bar`, `braces-bar`, `angular-bar` |
+| 8–11 | `⌈⌉` `⌊⌋` `⌜⌝` `⌞⌟` | `ceil`, `floor`, `corners-upper`, `corners-lower` |
+| 12–14 | `⟦⟧` `⟨⟩` `⟪⟫` | `brackets-bold`, `angles`, `angles-bold` |
+| 15–18 | `⟬⟭` `⟮⟯` `⟅⟆` `❲❳` | `tortoise-bold`, `group`, `bag`, `tortoise` |
+| 19–22 | `⦃⦄` `⦅⦆` `⦇⦈` `⦉⦊` | `braces-bold`, `parentheses-bold`, `image`, `binding` |
+| 23–27 | `⦋⦌` `⦑⦒` `⦗⦘` `⧼⧽` `«»` | `brackets-underbar`, `angles-dot`, `tortoise-black`, `angles-curvy`, `guillemets` |
+
+Only these presets are accepted. Symmetric delimiters such as `|` and
+repeated-character delimiters such as `[[` are invalid. With both `[` and
+`[|` active, `[[a]]` nests two square pairs. In `[[|a|]]`, the inner pair
+uses bars. The longest enabled delimiter wins only across adjacent
+punctuation tokens. A space or comment between `[` and `|` prevents a match.
+Delimiters inside strings and comments have no effect.
+
+### Logical lines and indentation
+
+With `indent = true`, each logical line of code ends with `LogicalNewline`.
+An increase in indentation adds `Indent`. A decrease adds one `Dedent` per
+level closed. These markers **precede** the line break and leading whitespace
+at the transition. An indented first line starts with `Indent`. At EOF the
+last line of code gets a logical newline and all remaining levels close,
+even if the source ends without a physical newline. See the
+[wire example](wire-format.md#layout-and-brackets).
+
+Blank and comment-only lines add no markers. Layout pauses inside open
+brackets, including the line break before a closer. With
+`punct-continuation = true`, skip layout whenever the last code token
+before a break or the first code token after it is punctuation or a bracket.
+Both `a +\n    b` and `a\n    + b` then form a single logical line.
+
+For each indentation level the processor records two columns. A space
+advances both by one. A preserved tab advances the first to the next
+multiple of `tab.spaces` and the second by one. Joined tabs have already
+become spaces. Both columns must increase together or match a previous
+level exactly. For example, with `join = false` and width four, replacing
+a single leading tab with four spaces at the same level is ambiguous.
+Dedenting to a new column is an error. The indentation stack holds
+256 levels independently of bracket depth.

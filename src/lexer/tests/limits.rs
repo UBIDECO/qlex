@@ -52,21 +52,30 @@ fn short_strings_and_fallback_roundtrip_across_byte_boundaries() {
             ("'\\n'", &[DecodedItem::string(0, "\\n")]),
             ("'\\''", &[DecodedItem::string(0, "\\'")]),
             ("''", &[DecodedItem::string(0, "")]),
-            ("'a", &[DecodedItem::punct("'"), DecodedItem::ident("a")]),
-            ("&'static", &[DecodedItem::punct("&'"), DecodedItem::ident("static")]),
-            ("'ab'", &[DecodedItem::punct("'"), DecodedItem::ident("ab"), DecodedItem::punct("'")]),
-            ("'!!'", &[DecodedItem::punct("'!!'")]),
+            ("'a", &[DecodedItem::punct('\''), DecodedItem::ident("a")]),
+            ("&'static", &[
+                DecodedItem::punct('&'),
+                DecodedItem::punct('\''),
+                DecodedItem::ident("static"),
+            ]),
+            ("'ab'", &[
+                DecodedItem::punct('\''),
+                DecodedItem::ident("ab"),
+                DecodedItem::punct('\''),
+            ]),
+            ("'!!'", &[
+                DecodedItem::punct('\''),
+                DecodedItem::punct('!'),
+                DecodedItem::punct('!'),
+                DecodedItem::punct('\''),
+            ]),
             ("<'x'>", &[
-                DecodedItem::punct("<"),
+                DecodedItem::punct('<'),
                 DecodedItem::string(0, "x"),
-                DecodedItem::punct(">"),
+                DecodedItem::punct('>'),
             ]),
-            ("'\\", &[DecodedItem::punct("'\\")]),
-            ("'a\n", &[
-                DecodedItem::punct("'"),
-                DecodedItem::ident("a"),
-                DecodedItem::ws(crate::Whitespace::Newline(1)),
-            ]),
+            ("'\\", &[DecodedItem::punct('\''), DecodedItem::punct('\\')]),
+            ("'a\n", &[DecodedItem::punct('\''), DecodedItem::ident("a"), DecodedItem::newline(1)]),
         ] {
             let input = StepReader {
                 src: source.as_bytes(),
@@ -74,7 +83,7 @@ fn short_strings_and_fallback_roundtrip_across_byte_boundaries() {
             };
             let mut encoded = [0; 128];
             let n = lex_once(&lexer, input, &mut encoded[..], buf).unwrap() as usize;
-            let (_, tokens, count) = parse_qlex::<4>(lexer.config(), &encoded[..n]);
+            let (_, tokens, count) = parse_qlex::<8>(lexer.config(), &encoded[..n]);
             assert_eq!(&tokens[..count], expected, "{source}");
             let mut out = [0; 64];
             let len = decoder.decode(&encoded[..n], &mut out[..], buf).unwrap();
@@ -129,10 +138,17 @@ fn decoder_rejects_excess_characters_and_complete_strings_hidden_in_runs() {
             let mut bytes = [0; 64];
             let n = lex_once(&lexer, &b""[..], &mut bytes[..], buf).unwrap() as usize;
             let decoder = Decoder::new(lexer.into_config()).unwrap();
-            for record in [&b"\x50\x02ab"[..], b"\x50\x03\\na", b"\x20\x03'!'"] {
+            for record in [&b"\x50\x02ab"[..], b"\x50\x03\\na", b"\x20\"", b"\x20_"] {
                 bytes[n..n + record.len()].copy_from_slice(record);
                 assert!(matches!(
                     decoder.decode(&bytes[..n + record.len()], &mut [0; 64][..], buf),
+                    Err(DecodeStreamError::InvalidTokenPayload { .. })
+                ));
+            }
+            if error {
+                bytes[n..n + 2].copy_from_slice(b"\x20'");
+                assert!(matches!(
+                    decoder.decode(&bytes[..n + 2], &mut [0; 64][..], buf),
                     Err(DecodeStreamError::InvalidTokenPayload { .. })
                 ));
             }

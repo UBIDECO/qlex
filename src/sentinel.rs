@@ -1,6 +1,8 @@
 //! `no_std` / `no_alloc` configuration validator, `[Option<u4>; 16]` string-rule index builder,
 //! and longest-first `N`-character sentinel table compiler.
 
+use core::str::FromStr;
+
 use amplify::confined::{Confined, HeaplessVec, heapless};
 use amplify::num::u4;
 
@@ -10,7 +12,7 @@ use crate::config::{
 };
 use crate::error::ConfigError;
 use crate::header::AsciiName;
-use crate::token::Comment;
+use crate::token::{Comment, Text, Token};
 
 /// Maximum number of top-level sentinels (`' '`, `'\t'`, up to 4 newlines, up to 16 string
 /// delimiters, and up to 16 comment opening markers = `38`).
@@ -25,10 +27,12 @@ pub struct CharPattern {
     byte_len: u8,
 }
 
-impl CharPattern {
-    /// Validates and compiles a non-empty UTF-8 sentinel string (`1..=MAX_SENTINEL_CHARS` Unicode
-    /// scalar values) into a [`CharPattern`].
-    pub fn try_from_str(s: &str) -> Result<Self, ConfigError> {
+/// Validates and compiles a non-empty UTF-8 sentinel string (`1..=MAX_SENTINEL_CHARS` Unicode
+/// scalar values) into a [`CharPattern`].
+impl FromStr for CharPattern {
+    type Err = ConfigError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         if s.is_empty() {
             return Err(ConfigError::EmptySentinel);
         }
@@ -53,6 +57,9 @@ impl CharPattern {
         })
     }
 
+}
+
+impl CharPattern {
     #[inline]
     const fn from_ascii_1(ch: char) -> Self {
         let mut chars = ['\0'; MAX_SENTINEL_CHARS];
@@ -176,10 +183,11 @@ impl SentinelTable {
     /// Validates `config` and compiles its [`SentinelTable`] without heap allocation.
     pub fn compile(config: &Config) -> Result<Self, ConfigError> {
         let any_unindent = config.strings.iter().any(|(_, r)| r.newline_unindent);
-        if any_unindent && !config.whitespace.has_any_newline() {
+        let needs_newlines = any_unindent || config.post_process.indent;
+        if needs_newlines && !config.whitespace.has_any_newline() {
             return Err(ConfigError::NoNewlineEnabled);
         }
-        if config.whitespace.tab.spaces == 0 && (config.whitespace.tab.join || any_unindent) {
+        if config.whitespace.tab.spaces == 0 && (config.whitespace.tab.join || needs_newlines) {
             return Err(ConfigError::ZeroTabSpaces);
         }
 
@@ -236,8 +244,6 @@ impl SentinelTable {
 
         let mut fallback = [None; MAX_STRING_RULES];
         for (idx, (_name, rule)) in config.strings.as_slice().iter().enumerate() {
-            // Rust callers can supply BITS_24, which exceeds the token buffer.
-            Limit::try_from_u32(rule.limit.as_u32())?;
             if let Some(bound) = rule.max_len {
                 bound.validate()?;
             }
@@ -248,9 +254,9 @@ impl SentinelTable {
             let rule_index = u4::with(idx as u8);
             strings_by_id[slot] = Some(rule_index);
 
-            let delim_pat = CharPattern::try_from_str(rule.delim.as_str())?;
+            let delim_pat: CharPattern = rule.delim.parse()?;
             if let Some(esc) = &rule.escape {
-                let esc_pat = CharPattern::try_from_str(esc.as_str())?;
+                let esc_pat: CharPattern = esc.parse()?;
                 if esc_pat == delim_pat {
                     return Err(ConfigError::DuplicateSentinel);
                 }
@@ -282,10 +288,10 @@ impl SentinelTable {
         // Preserve the original list index when sorting overlapping openers.
         let mut comment_ends = [None; 4 * MAX_COMMENT_RULES];
         for (comment, start, end) in config.comments.iter() {
-            let start = CharPattern::try_from_str(start)?;
+            let start: CharPattern = start.parse()?;
             push_top(start, SentinelKind::Comment(comment), &mut max_chars)?;
             if let Some(end) = end {
-                let end = CharPattern::try_from_str(end)?;
+                let end: CharPattern = end.parse()?;
                 max_chars = max_chars.max(end.char_len());
                 comment_ends[comment.subtype_nibble() as usize] = Some(end);
             }
@@ -338,6 +344,23 @@ impl SentinelTable {
     ) -> Option<&'a (AsciiName<MAX_RULE_NAME_LEN>, StringConfig)> {
         let idx = self.strings_by_id[ty.to_u8() as usize]?;
         config.strings.get_index(idx.to_u8() as usize)
+    }
+
+    /// Pairs `bytes` with the limit of the text which follows `token` in a stream. Punctuation
+    /// and whitespace have no text.
+    pub(crate) fn text<'a>(
+        &self,
+        config: &Config,
+        token: Token,
+        bytes: &'a [u8],
+    ) -> Option<Text<'a>> {
+        let limit = match token {
+            Token::Punct(_) | Token::Whitespace(_) => return None,
+            Token::Ident => Limit::BITS_8,
+            Token::Comment(_) => Limit::MAX,
+            Token::String { ty } => self.rule_for_id(config, ty)?.1.limit,
+        };
+        Some(Text { limit, bytes })
     }
 
     /// Returns the compiled top-level sentinels sorted longest-first.
@@ -447,7 +470,7 @@ pub fn compile_string_index(
 
 #[cfg(test)]
 mod tests {
-    use amplify::num::u4;
+    use amplify::num::{u2, u4};
 
     use super::{compile_string_index, CharPattern, SentinelKind, SentinelTable};
     use crate::config::{
@@ -521,12 +544,12 @@ mod tests {
         assert_eq!(m_doc_line.char_len(), 3);
         assert_eq!(
             m_doc_line.kind(),
-            SentinelKind::Comment(Comment::DocSingleLine)
+            SentinelKind::Comment(Comment::DocSingleLine(u2::ZERO))
         );
 
         let m_line = table.match_sentinel(&['-', '-', 'x']).unwrap();
         assert_eq!(m_line.char_len(), 2);
-        assert_eq!(m_line.kind(), SentinelKind::Comment(Comment::SingleLine));
+        assert_eq!(m_line.kind(), SentinelKind::Comment(Comment::SingleLine(u2::ZERO)));
         assert!(table.match_sentinel(&['-', 'x', 'y']).is_none());
 
         // Prefix overlap resolution: `{--` vs `{-`
@@ -534,12 +557,12 @@ mod tests {
         assert_eq!(m_doc_block.char_len(), 3);
         assert_eq!(
             m_doc_block.kind(),
-            SentinelKind::Comment(Comment::DocMultiLine)
+            SentinelKind::Comment(Comment::DocMultiLine(u2::ZERO))
         );
 
         let m_block = table.match_sentinel(&['{', '-', 'x']).unwrap();
         assert_eq!(m_block.char_len(), 2);
-        assert_eq!(m_block.kind(), SentinelKind::Comment(Comment::MultiLine));
+        assert_eq!(m_block.kind(), SentinelKind::Comment(Comment::MultiLine(u2::ZERO)));
 
         // Prefix overlap resolution: `\n\r` vs `\n` vs `\r`
         let m_lfcr = table.match_sentinel(&['\n', '\r', 'a']).unwrap();
@@ -559,14 +582,14 @@ mod tests {
         );
         assert_eq!(table.string_escape(u4::with(2)).unwrap().chars(), &['\\']);
         assert_eq!(
-            table.comment_end(Comment::MultiLine).unwrap().chars(),
+            table.comment_end(Comment::MultiLine(u2::ZERO)).unwrap().chars(),
             &['-', '}']
         );
         assert_eq!(
-            table.comment_end(Comment::DocMultiLine).unwrap().chars(),
+            table.comment_end(Comment::DocMultiLine(u2::ZERO)).unwrap().chars(),
             &['-', '-', '}']
         );
-        assert!(table.comment_end(Comment::SingleLine).is_none());
+        assert!(table.comment_end(Comment::SingleLine(u2::ZERO)).is_none());
     }
 
     #[test]
@@ -604,12 +627,13 @@ mod tests {
                 multiline: DelimPair::try_from_strs("/*", "*/").unwrap().into(),
                 doc_multiline: DelimPair::try_from_strs("/**", "*/").unwrap().into(),
             },
+            post_process: Default::default(),
         };
         let table = SentinelTable::compile(&cfg).unwrap();
         assert_eq!(table.lookahead_chars(), 16);
         assert_eq!(
-            table.comment_end(Comment::MultiLine),
-            table.comment_end(Comment::DocMultiLine)
+            table.comment_end(Comment::MultiLine(u2::ZERO)),
+            table.comment_end(Comment::DocMultiLine(u2::ZERO))
         );
     }
 
@@ -712,7 +736,7 @@ mod tests {
         );
 
         // 6. Sentinel exceeding 16 chars (17 ASCII bytes fits in Delim's 64-byte UTF-8 capacity)
-        assert_eq!(CharPattern::try_from_str(""), Err(ConfigError::EmptySentinel));
+        assert_eq!("".parse::<CharPattern>(), Err(ConfigError::EmptySentinel));
         let seventeen = "-----------------";
         assert_eq!(seventeen.len(), 17);
         let mut too_long = build_parseltongue_config();
@@ -739,6 +763,7 @@ mod tests {
 
         // 7. Zero tab.spaces rejected when tab.join == true or newline_unindent == true
         let mut zero_join = build_parseltongue_config();
+        zero_join.post_process.indent = false;
         zero_join.strings = StringRules::new();
         zero_join.whitespace.tab = TabConfig::new(0, true);
         assert_eq!(
@@ -747,6 +772,7 @@ mod tests {
         );
 
         let mut zero_unindent = build_parseltongue_config();
+        zero_unindent.post_process.indent = false;
         zero_unindent.whitespace.tab = TabConfig::new(0, false); // tripple has newline_unindent = true
         assert_eq!(
             SentinelTable::compile(&zero_unindent),
@@ -759,6 +785,7 @@ mod tests {
 
         // 8. NoNewlineEnabled when newline_unindent == true and all newlines are disabled
         let mut no_nl_unindent = build_parseltongue_config();
+        no_nl_unindent.post_process.indent = false;
         no_nl_unindent.whitespace = WhitespaceConfig {
             cr: false,
             lf: false,

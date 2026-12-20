@@ -20,23 +20,11 @@ pub type Delim = HeaplessString<MAX_SENTINEL_BYTES, 1, MAX_SENTINEL_BYTES, u8>;
 /// [`Config::validate`](super::Config::validate) also checks the limit of
 /// [`MAX_SENTINEL_CHARS`] Unicode scalar values.
 pub fn delim_from_str(s: &str) -> Result<Delim, confined::Error> {
-    if s.is_empty() {
-        return Err(confined::Error::Undersize { len: 0, min_len: 1 });
-    }
-    if s.len() > MAX_SENTINEL_BYTES {
-        return Err(confined::Error::Oversize {
-            len: s.len(),
-            max_len: MAX_SENTINEL_BYTES,
-        });
-    }
-    let mut raw = heapless::Vec::<u8, MAX_SENTINEL_BYTES, u8>::new();
-    raw.extend_from_slice(s.as_bytes())
-        .map_err(|_| confined::Error::CapacityExceeded {
-            len: MAX_SENTINEL_BYTES,
-        })?;
-    let hs = heapless::String::<MAX_SENTINEL_BYTES, u8>::from_utf8(raw)
-        .unwrap_or_else(|_| unreachable!());
-    Confined::try_from(hs)
+    let delim = heapless::String::try_from(s).map_err(|_| confined::Error::Oversize {
+        len: s.len(),
+        max_len: MAX_SENTINEL_BYTES,
+    })?;
+    Confined::try_from(delim)
 }
 
 /// Asymmetric opening/closing delimiter pair (`{ start, end }`) used for

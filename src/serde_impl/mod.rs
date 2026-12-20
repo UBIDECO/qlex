@@ -4,6 +4,7 @@
 
 mod comments;
 pub(crate) mod delim;
+mod post;
 #[cfg(test)]
 mod tests;
 
@@ -14,52 +15,50 @@ use serde::de::{Error, MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::MAX_TOKEN_LEN;
-use crate::config::{Limit, MAX_STRING_RULES, StringRules};
+use crate::config::{Bound, MAX_STRING_RULES, StringRules};
 use crate::error::{ConfigError, LimitError};
 
-impl<'de> Deserialize<'de> for Limit {
+impl<'de, const TOP: u32> Deserialize<'de> for Bound<TOP> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         if deserializer.is_human_readable() {
             // Accept text shortcuts without buffering an untagged enum.
             deserializer.deserialize_any(LimitVisitor)
         } else {
-            let bytes = NonZeroU32::deserialize(deserializer)?;
-            Self::try_from_u32(bytes.get()).map_err(D::Error::custom)
+            let value = NonZeroU32::deserialize(deserializer)?;
+            Self::try_from_u32(value.get()).map_err(D::Error::custom)
         }
     }
 }
 
-struct LimitVisitor;
+struct LimitVisitor<const TOP: u32>;
 
-impl Visitor<'_> for LimitVisitor {
-    type Value = Limit;
+impl<const TOP: u32> Visitor<'_> for LimitVisitor<TOP> {
+    type Value = Bound<TOP>;
 
     fn expecting(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        write!(formatter, "a byte count in 1..={MAX_TOKEN_LEN} or a bit width from 1bit to 20bit")
+        let bits = Bound::<TOP>::MAX_BITS;
+        write!(formatter, "a number in 1..={TOP} or a bit width from 1bit to {bits}bit")
     }
 
-    fn visit_u64<E: Error>(self, v: u64) -> Result<Limit, E> {
-        Limit::try_from_u64(v).map_err(E::custom)
+    fn visit_u64<E: Error>(self, v: u64) -> Result<Self::Value, E> {
+        Bound::try_from_u64(v).map_err(E::custom)
     }
 
-    fn visit_u128<E: Error>(self, v: u128) -> Result<Limit, E> {
+    fn visit_u128<E: Error>(self, v: u128) -> Result<Self::Value, E> {
         self.visit_u64(u64::try_from(v).unwrap_or(u64::MAX))
     }
 
-    fn visit_i64<E: Error>(self, v: i64) -> Result<Limit, E> {
+    fn visit_i64<E: Error>(self, v: i64) -> Result<Self::Value, E> {
         self.visit_u64(u64::try_from(v).map_err(|_| E::custom(LimitError::InvalidSyntax))?)
     }
 
-    fn visit_i128<E: Error>(self, v: i128) -> Result<Limit, E> {
+    fn visit_i128<E: Error>(self, v: i128) -> Result<Self::Value, E> {
         self.visit_u128(u128::try_from(v).map_err(|_| E::custom(LimitError::InvalidSyntax))?)
     }
 
-    fn visit_str<E: Error>(self, v: &str) -> Result<Limit, E> {
-        Limit::parse_str(v).map_err(E::custom)
-    }
+    fn visit_str<E: Error>(self, v: &str) -> Result<Self::Value, E> { v.parse().map_err(E::custom) }
 
-    fn visit_bytes<E: Error>(self, v: &[u8]) -> Result<Limit, E> {
+    fn visit_bytes<E: Error>(self, v: &[u8]) -> Result<Self::Value, E> {
         self.visit_str(core::str::from_utf8(v).map_err(E::custom)?)
     }
 }

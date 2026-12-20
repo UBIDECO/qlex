@@ -1,10 +1,10 @@
-//! Streaming reconstruction of UTF-8 source from a `.qlex` stream.
+//! Streaming reconstruction of UTF-8 source from a `.qlex` or `.plex` stream.
 //!
 //! [`Decoder::new`] validates the configuration and indexes string rules by ID.
 //! [`Decoder::decode`] checks each stream header before writing any source.
 
 // `no_alloc` support precludes boxing inline `LangName` (`HeaplessString<255>`) fields inside
-// `DecodeStreamError` (see `#[allow(clippy::large_enum_variant)]` in `src/error.rs`).
+// `DecodeStreamError` (see `#[allow(clippy::large_enum_variant)]` in `src/error/mod.rs`).
 #![allow(clippy::result_large_err)]
 
 mod stream;
@@ -13,37 +13,32 @@ mod validate;
 mod tests;
 
 use amplify::confined::{U8MAX, U16MAX};
+use amplify::io::LargeWriter;
 #[cfg(feature = "std")]
 use amplify::io::StdIo;
 use amplify::io::traits::{Read, Write};
-use amplify::io::{LargeReader, LargeWriter};
-use amplify::num::u4;
-use strict_encoding::{ReadRaw, StrictDecode, StrictReader};
 
-use self::stream::{flush_retry_interrupted, probe_exhausted_eof, probe_next_tag_byte, read_token};
-use self::validate::{contains_top_sentinel, has_enabled_newline, validate_string_payload};
-use crate::MAX_TOKEN_LEN;
-use crate::config::Config;
+pub(crate) use self::stream::{StreamReader, flush_retry_interrupted, read_plex, read_token};
+pub(crate) use self::validate::payload_markers;
+use crate::TokenBuf;
+use crate::config::{BracketKind, Config, PostProcessConfig};
 use crate::error::{ConfigError, DecodeStreamError};
-use crate::header::QlexHeader;
+use crate::header::StreamFormat;
+use crate::post::{MAX_INDENT_DEPTH, PlexToken};
 use crate::sentinel::SentinelTable;
-use crate::token::{Comment, Token, Whitespace};
-use crate::unicode::{is_ident_char, is_punct_char};
+use crate::token::{Token, Whitespace};
 
 const SPACES_255: [u8; U8MAX] = [b' '; U8MAX];
 const TABS_255: [u8; U8MAX] = [b'\t'; U8MAX];
 const LF_255: [u8; U8MAX] = [b'\n'; U8MAX];
 const CR_255: [u8; U8MAX] = [b'\r'; U8MAX];
 
-/// Deterministic, confined, single-pass streaming `.qlex` decoder owning its
-/// [`Config`] by value.
+/// Single-pass decoder for lexical and post-processed streams.
 ///
-/// `Decoder` reads `.qlex` binary streams up to `U32MAX` bytes via
-/// [`StrictReader<LargeReader<R>>`], validates [`QlexHeader`] against its owned
-/// [`Config`], enforces the no-consecutive-same-tag invariant and per-token
-/// byte/character bounds using the caller-supplied reusable `&mut [u8; 1 <<
-/// 20]` buffer, and writes reconstructed UTF-8 source text bounded by `U32MAX`
-/// bytes via [`LargeWriter<W>`].
+/// Input and reconstructed UTF-8 output are each bounded by `U32MAX` bytes.
+/// Both formats use the caller's reusable [`TokenBuf`]. For `.plex` the decoder
+/// also checks nesting using a fixed stack of one byte per possible opening
+/// depth (`65_535` bytes).
 #[derive(Clone, PartialEq, Eq, Debug, Getters)]
 pub struct Decoder {
     /// Validated language configuration owned by this decoder.
@@ -66,76 +61,75 @@ impl Decoder {
     #[inline]
     pub fn into_config(self) -> Config { self.config }
 
-    /// Streams a strict-encoded `.qlex` binary input from `input`, validates
-    /// its [`QlexHeader`] and token invariants against [`Self::config`], and
-    /// writes reconstructed UTF-8 source text to `output` using the
-    /// caller-provided reusable 1 MiB `buf`.
-    ///
-    /// Flushes `output` on completion and returns the total number of source
-    /// bytes written.
+    /// Decodes a lexical stream, checking the language and token invariants.
+    /// On success, flushes `output` and returns the number of source bytes
+    /// written. For post-processed records use [`Self::decode_format`].
     pub fn decode<R: Read, W: Write>(
         &self,
         input: R,
         output: W,
-        buf: &mut [u8; MAX_TOKEN_LEN],
+        buf: &mut TokenBuf,
     ) -> Result<u64, DecodeStreamError> {
-        let mut reader: StrictReader<LargeReader<R>> = StrictReader::with(LargeReader::new(input));
-        let mut writer: LargeWriter<W> = LargeWriter::new(output);
+        self.decode_format(StreamFormat::Qlex, input, output, buf)
+    }
 
-        // 1. Strict-decode and verify `.qlex` header (`LangName` + `Version`)
-        //    at offset 0.
-        let header = QlexHeader::strict_decode(&mut reader)?;
-        if header.name != self.config.name {
-            return Err(DecodeStreamError::HeaderNameMismatch {
-                expected: self.config.name.clone(),
-                found: header.name,
-            });
+    /// Decodes a stream using the selected record format. Both formats
+    /// begin with the language header.
+    pub fn decode_format<R: Read, W: Write>(
+        &self,
+        format: StreamFormat,
+        input: R,
+        output: W,
+        buf: &mut TokenBuf,
+    ) -> Result<u64, DecodeStreamError> {
+        let reader = StreamReader::new(input, &self.config, format)?;
+        match format {
+            StreamFormat::Qlex => self.decode_records::<0>(reader, output, buf),
+            StreamFormat::Plex => self.decode_records::<U16MAX>(reader, output, buf),
         }
-        if header.version != self.config.version {
-            return Err(DecodeStreamError::HeaderVersionMismatch {
-                expected: self.config.version,
-                found: header.version,
-            });
-        }
+    }
 
-        let mut prev_tag: Option<u8> = None;
-
-        // 2. Decode tokens until clean EOF at a token boundary (including exact
-        //    `U32MAX` streams).
-        loop {
-            let mut large = reader.unbox();
-            if large.is_exhausted() {
-                let mut inner = large.release();
-                probe_exhausted_eof(&mut inner)?;
-                break;
+    // Keep the .plex bracket stack out of the .qlex call frame.
+    #[inline(never)]
+    fn decode_records<const N: usize>(
+        &self,
+        mut reader: StreamReader<impl Read>,
+        output: impl Write,
+        buf: &mut TokenBuf,
+    ) -> Result<u64, DecodeStreamError> {
+        let mut writer = LargeWriter::new(output);
+        let mut balance = Balance {
+            brackets: [BracketKind::Paren; N],
+            open: 0,
+            indents: 0,
+        };
+        while let Some((tag, input)) = reader.next_tag()? {
+            if PlexToken::is_tag(tag) {
+                let text = balance.apply(read_plex(tag, input)?, self.config.post_process)?;
+                writer.write_all(text.as_bytes())?;
+                continue;
             }
-
-            let Some(first_byte) = probe_next_tag_byte(&mut large)? else {
-                break;
-            };
-
-            reader = StrictReader::with(large);
-            let token = read_token(first_byte, &mut reader)?;
-
-            let tag = token.tag_byte();
-            if prev_tag == Some(tag) {
-                return Err(DecodeStreamError::ConsecutiveSameToken { tag });
-            }
-            prev_tag = Some(tag);
-
-            match token {
-                Token::Whitespace(ws) => self.decode_whitespace(ws, &mut writer)?,
-                Token::Ident => self.decode_ident(tag, &mut reader, &mut writer, buf)?,
-                Token::Punct => self.decode_punct(tag, &mut reader, &mut writer, buf)?,
-                Token::Comment(kind) => {
-                    self.decode_comment(kind, tag, &mut reader, &mut writer, buf)?;
+            match read_token(tag, input, &self.config, &self.sentinels, buf)? {
+                (Token::Whitespace(ws), _) => self.decode_whitespace(ws, &mut writer)?,
+                (Token::Punct(ch), _) => {
+                    writer.write_all(ch.encode_utf8(&mut [0; 4]).as_bytes())?;
                 }
-                Token::String { ty } => {
-                    self.decode_string(ty, tag, &mut reader, &mut writer, buf)?;
+                (token, len) => {
+                    let (start, end) = payload_markers(token, &self.config, &self.sentinels)?;
+                    writer.write_all(start.as_bytes())?;
+                    writer.write_all(&buf[..len])?;
+                    writer.write_all(end.as_bytes())?;
                 }
             }
         }
-
+        if balance.open != 0 {
+            return Err(DecodeStreamError::UnbalancedBracket {
+                depth: balance.open - 1,
+            });
+        }
+        if balance.indents != 0 {
+            return Err(DecodeStreamError::UnbalancedIndent);
+        }
         flush_retry_interrupted(&mut writer)?;
         Ok(u64::from(writer.count_u32()))
     }
@@ -148,9 +142,38 @@ impl Decoder {
         &self,
         input: R,
         output: W,
-        buf: &mut [u8; MAX_TOKEN_LEN],
+        buf: &mut TokenBuf,
     ) -> Result<u64, DecodeStreamError> {
         self.decode(StdIo::new(input), StdIo::new(output), buf)
+    }
+
+    /// Standard I/O adapter for [`Self::decode_format`].
+    #[cfg(feature = "std")]
+    #[inline]
+    pub fn decode_format_std<R: std::io::Read, W: std::io::Write>(
+        &self,
+        format: StreamFormat,
+        input: R,
+        output: W,
+        buf: &mut TokenBuf,
+    ) -> Result<u64, DecodeStreamError> {
+        self.decode_format(format, StdIo::new(input), StdIo::new(output), buf)
+    }
+
+    /// Decodes a `.qlex` or `.plex` file, which starts with the signature of
+    /// its format. Only a file has a signature. Buffers the reads and
+    /// returns that format with the number of source bytes written.
+    #[cfg(feature = "std")]
+    pub fn decode_file<W: std::io::Write>(
+        &self,
+        input: &std::fs::File,
+        output: W,
+        buf: &mut TokenBuf,
+    ) -> Result<(StreamFormat, u64), DecodeStreamError> {
+        let format = StreamFormat::read_magic(input)?;
+        let input = std::io::BufReader::new(input);
+        let written = self.decode_format_std(format, input, output, buf)?;
+        Ok((format, written))
     }
 
     fn decode_whitespace<W: Write>(
@@ -160,19 +183,16 @@ impl Decoder {
     ) -> Result<(), DecodeStreamError> {
         match ws {
             Whitespace::Spaces(count) => {
-                writer.write_all(&SPACES_255[..count as usize])?;
+                writer.write_all(&SPACES_255[..count.get() as usize])?;
             }
             Whitespace::Tabs(count) => {
-                if self.config.whitespace.tab.join {
-                    return Err(DecodeStreamError::UnexpectedTabs);
-                }
-                writer.write_all(&TABS_255[..count as usize])?;
+                writer.write_all(&TABS_255[..count.get() as usize])?;
             }
             Whitespace::Newline(count) => {
                 let Some(nl) = self.config.whitespace.canonical_newline() else {
                     return Err(DecodeStreamError::NoNewlineConfigured);
                 };
-                let n = count as usize;
+                let n = usize::from(count.get());
                 match nl {
                     "\n" => writer.write_all(&LF_255[..n])?,
                     "\r" => writer.write_all(&CR_255[..n])?,
@@ -192,156 +212,6 @@ impl Decoder {
         }
         Ok(())
     }
-
-    fn decode_ident<R: ReadRaw, W: Write>(
-        &self,
-        tag: u8,
-        reader: &mut R,
-        writer: &mut LargeWriter<W>,
-        buf: &mut [u8; MAX_TOKEN_LEN],
-    ) -> Result<(), DecodeStreamError> {
-        let len = reader.read_raw_len::<U8MAX>()?;
-        if len == 0 {
-            return Err(DecodeStreamError::TokenUndersize {
-                tag,
-                len: 0,
-                min: 1,
-            });
-        }
-        reader.read_raw_buf::<U8MAX>(&mut buf[..len])?;
-        let text = core::str::from_utf8(&buf[..len])?;
-
-        for ch in text.chars() {
-            if !is_ident_char(ch) || ch == ' ' || ch == '\t' {
-                return Err(DecodeStreamError::InvalidTokenPayload {
-                    tag,
-                    reason: "contains punctuation, a space or a tab",
-                });
-            }
-        }
-        if contains_top_sentinel(text, &self.sentinels) {
-            return Err(DecodeStreamError::InvalidTokenPayload {
-                tag,
-                reason: "contains a delimiter, comment marker or line break",
-            });
-        }
-
-        writer.write_all(text.as_bytes())?;
-        Ok(())
-    }
-
-    fn decode_punct<R: ReadRaw, W: Write>(
-        &self,
-        tag: u8,
-        reader: &mut R,
-        writer: &mut LargeWriter<W>,
-        buf: &mut [u8; MAX_TOKEN_LEN],
-    ) -> Result<(), DecodeStreamError> {
-        let len = reader.read_raw_len::<U8MAX>()?;
-        if len == 0 {
-            return Err(DecodeStreamError::TokenUndersize {
-                tag,
-                len: 0,
-                min: 1,
-            });
-        }
-        reader.read_raw_buf::<U8MAX>(&mut buf[..len])?;
-        let text = core::str::from_utf8(&buf[..len])?;
-
-        let mut char_count = 0usize;
-        for ch in text.chars() {
-            if !is_punct_char(ch) {
-                return Err(DecodeStreamError::InvalidTokenPayload {
-                    tag,
-                    reason: "contains a character outside the punctuation and symbol classes",
-                });
-            }
-            char_count += 1;
-        }
-        if char_count > Token::MAX_PUNCT_CHARS {
-            return Err(DecodeStreamError::TokenOversize {
-                tag,
-                len: char_count,
-                max: Token::MAX_PUNCT_CHARS,
-            });
-        }
-        if contains_top_sentinel(text, &self.sentinels) {
-            return Err(DecodeStreamError::InvalidTokenPayload {
-                tag,
-                reason: "contains a delimiter, comment marker or line break",
-            });
-        }
-
-        writer.write_all(text.as_bytes())?;
-        Ok(())
-    }
-
-    fn decode_comment<R: ReadRaw, W: Write>(
-        &self,
-        kind: Comment,
-        tag: u8,
-        reader: &mut R,
-        writer: &mut LargeWriter<W>,
-        buf: &mut [u8; MAX_TOKEN_LEN],
-    ) -> Result<(), DecodeStreamError> {
-        let Some((start, end)) = self.config.comments.markers(kind) else {
-            return Err(DecodeStreamError::UnconfiguredComment { kind });
-        };
-        let text = read_utf8_comment_payload(reader, buf)?;
-        if let Some(end) = end {
-            if text.contains(end) {
-                return Err(DecodeStreamError::InvalidTokenPayload {
-                    tag,
-                    reason: "contains the closing delimiter",
-                });
-            }
-        } else if has_enabled_newline(text, &self.config.whitespace) {
-            return Err(DecodeStreamError::InvalidTokenPayload {
-                tag,
-                reason: "contains a line break",
-            });
-        }
-        writer.write_all(start.as_bytes())?;
-        writer.write_all(text.as_bytes())?;
-        if let Some(end) = end {
-            writer.write_all(end.as_bytes())?;
-        }
-        Ok(())
-    }
-
-    fn decode_string<R: ReadRaw, W: Write>(
-        &self,
-        ty: u4,
-        tag: u8,
-        reader: &mut R,
-        writer: &mut LargeWriter<W>,
-        buf: &mut [u8; MAX_TOKEN_LEN],
-    ) -> Result<(), DecodeStreamError> {
-        let Some((_, rule)) = self.sentinels.rule_for_id(&self.config, ty) else {
-            return Err(DecodeStreamError::UnknownStringType { ty });
-        };
-
-        let len = match rule.limit.len_prefix_bytes() {
-            1 => reader.read_raw_len::<U8MAX>()?,
-            2 => reader.read_raw_len::<U16MAX>()?,
-            3 => reader.read_raw_len::<MAX_TOKEN_LEN>()?,
-            _ => unreachable!(),
-        };
-        let max = rule.limit.as_usize();
-        if len > max {
-            return Err(DecodeStreamError::TokenOversize { tag, len, max });
-        }
-
-        reader.read_raw_buf::<MAX_TOKEN_LEN>(&mut buf[..len])?;
-        let text = core::str::from_utf8(&buf[..len])?;
-        validate_string_payload(text, rule, &self.config.whitespace, tag)?;
-
-        let delim_bytes = rule.delim.as_bytes();
-        writer.write_all(delim_bytes)?;
-        writer.write_all(text.as_bytes())?;
-        writer.write_all(delim_bytes)?;
-        Ok(())
-    }
 }
 
 impl TryFrom<Config> for Decoder {
@@ -351,14 +221,69 @@ impl TryFrom<Config> for Decoder {
     fn try_from(config: Config) -> Result<Self, Self::Error> { Self::new(config) }
 }
 
-/// Reads a `u24` LE length-prefixed comment payload (`0..=MAX_TOKEN_LEN`) into
-/// `buf` and validates UTF-8.
-#[inline]
-fn read_utf8_comment_payload<'b, R: ReadRaw>(
-    reader: &mut R,
-    buf: &'b mut [u8; MAX_TOKEN_LEN],
-) -> Result<&'b str, DecodeStreamError> {
-    let len = reader.read_raw_len::<MAX_TOKEN_LEN>()?;
-    reader.read_raw_buf::<MAX_TOKEN_LEN>(&mut buf[..len])?;
-    Ok(core::str::from_utf8(&buf[..len])?)
+struct Balance<const N: usize> {
+    brackets: [BracketKind; N],
+    open: u16,
+    indents: usize,
+}
+
+impl<const N: usize> Balance<N> {
+    /// Validate a post-processing record and return the source text it
+    /// represents.
+    fn apply(
+        &mut self,
+        token: PlexToken,
+        config: PostProcessConfig,
+    ) -> Result<&'static str, DecodeStreamError> {
+        match token {
+            PlexToken::OpenBracket { kind, .. } | PlexToken::CloseBracket { kind, .. }
+                if !config.brackets.contains(kind) =>
+            {
+                Err(DecodeStreamError::UnconfiguredBracket { kind })
+            }
+            PlexToken::OpenBracket { kind, depth } => {
+                if depth != self.open ||
+                    depth >= config.max_bracket_depth.as_u16() ||
+                    usize::from(depth) >= N
+                {
+                    return Err(DecodeStreamError::UnbalancedBracket { depth });
+                }
+                self.brackets[usize::from(depth)] = kind;
+                self.open += 1;
+                Ok(kind.open_str())
+            }
+            PlexToken::CloseBracket { kind, depth } => {
+                if self.open.checked_sub(1) != Some(depth) ||
+                    self.brackets[usize::from(depth)] != kind
+                {
+                    return Err(DecodeStreamError::UnbalancedBracket { depth });
+                }
+                self.open -= 1;
+                Ok(kind.close_str())
+            }
+            _ if !config.indent => Err(DecodeStreamError::InvalidTokenPayload {
+                tag: token.tag_byte(),
+                reason: "layout is disabled in this configuration",
+            }),
+            _ if self.open != 0 => Err(DecodeStreamError::InvalidTokenPayload {
+                tag: token.tag_byte(),
+                reason: "layout is suspended inside brackets",
+            }),
+            PlexToken::LogicalNewline => Ok(""),
+            PlexToken::Indent => {
+                if self.indents == MAX_INDENT_DEPTH {
+                    return Err(DecodeStreamError::UnbalancedIndent);
+                }
+                self.indents += 1;
+                Ok("")
+            }
+            PlexToken::Dedent => {
+                self.indents = self
+                    .indents
+                    .checked_sub(1)
+                    .ok_or(DecodeStreamError::UnbalancedIndent)?;
+                Ok("")
+            }
+        }
+    }
 }

@@ -5,7 +5,7 @@ use core::ops::Deref;
 use amplify::confined::{self, HeaplessVec};
 
 use super::{Delim, DelimPair};
-use crate::token::{Comment, CommentKind};
+use crate::token::Comment;
 
 /// Number of alternatives per kind that fit the comment subtype nibble.
 pub const MAX_COMMENT_RULES: usize = 4;
@@ -64,13 +64,11 @@ impl CommentsConfig {
     /// markers.
     pub fn markers(&self, comment: Comment) -> Option<(&str, Option<&str>)> {
         let i = comment.index();
-        let pair = match comment.kind() {
-            CommentKind::SingleLine => return Some((self.singleline.get(i)?.as_str(), None)),
-            CommentKind::DocSingleLine => {
-                return Some((self.doc_singleline.get(i)?.as_str(), None));
-            }
-            CommentKind::MultiLine => self.multiline.get(i)?,
-            CommentKind::DocMultiLine => self.doc_multiline.get(i)?,
+        let pair = match comment {
+            Comment::SingleLine(_) => return Some((self.singleline.get(i)?.as_str(), None)),
+            Comment::DocSingleLine(_) => return Some((self.doc_singleline.get(i)?.as_str(), None)),
+            Comment::MultiLine(_) => self.multiline.get(i)?,
+            Comment::DocMultiLine(_) => self.doc_multiline.get(i)?,
         };
         Some((pair.start.as_str(), Some(pair.end.as_str())))
     }

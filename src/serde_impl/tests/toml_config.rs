@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use crate::config::{Config, Limit, StringRules};
+use crate::config::{
+    BracketKind, BracketSet, Config, DepthLimit, Limit, PostProcessConfig, StringRules,
+};
 use crate::header::{LangName, Version};
 use crate::test_support::{PARSELTONGUE_TOML, build_parseltongue_config};
 
@@ -244,5 +246,106 @@ fn reject_malformed_alternatives_and_character_limits() {
     assert!(limit.error);
     for invalid in ["error = false", "chars = -1", "chars = 1\nunknown = 2"] {
         assert!(toml::from_str::<crate::MaxLen>(invalid).is_err());
+    }
+}
+
+#[test]
+fn toml_post_process_presets_names_depth_bounds_and_rejections() {
+    let toml_src = r#"
+        name = "ParselTongue"
+        version = { major = 1, minor = 0, patch = 0 }
+
+        [whitespace]
+        lf = true
+        tab = { spaces = 4, join = false }
+
+        [post-process]
+        brackets = ["(", "[", "{", "<", "(|", "[|", "{|", "<|", "⟦", "angles", "ceil", "floor", "braces-bold", "image", "guillemets"]
+        max-bracket-depth = "10bit"
+        indent = true
+        punct-continuation = true
+    "#;
+    let cfg: Config = toml::from_str(toml_src).unwrap();
+    cfg.validate().unwrap();
+    assert_eq!(cfg.post_process.max_bracket_depth.as_u16(), 1023);
+    assert!(cfg.post_process.indent);
+    assert!(cfg.post_process.punct_continuation);
+
+    let expected_brackets = BracketSet::EMPTY
+        .with(BracketKind::Paren)
+        .with(BracketKind::Bracket)
+        .with(BracketKind::Brace)
+        .with(BracketKind::Angle)
+        .with(BracketKind::ParenBar)
+        .with(BracketKind::BracketBar)
+        .with(BracketKind::BraceBar)
+        .with(BracketKind::AngleBar)
+        .with(BracketKind::WhiteBracket)
+        .with(BracketKind::MathAngle)
+        .with(BracketKind::Ceil)
+        .with(BracketKind::Floor)
+        .with(BracketKind::WhiteBrace)
+        .with(BracketKind::ZImage)
+        .with(BracketKind::Guillemet);
+    assert_eq!(cfg.post_process.brackets, expected_brackets);
+
+    // Canonical TOML serialization writes opening bracket char(s) and
+    // round-trips identically
+    let encoded = toml::to_string(&cfg).unwrap();
+    assert!(encoded.contains("brackets = ["));
+    assert!(encoded.contains("\"⟨\""));
+    assert!(encoded.contains("\"⌈\""));
+    assert_eq!(toml::from_str::<Config>(&encoded).unwrap(), cfg);
+
+    // The depth is written as a number, which reads back the same
+    assert!(encoded.contains("max-bracket-depth = 1023"));
+
+    // Default max-bracket-depth is "16bit" (65535) when omitted
+    let minimal_pp: PostProcessConfig = toml::from_str("indent = true").unwrap();
+    assert_eq!(minimal_pp.max_bracket_depth, DepthLimit::MAX);
+    for (depth, expected) in
+        [("\"16bit\"", u16::MAX), ("65535", u16::MAX), ("\"1bit\"", 1), ("7", 7), ("\"16\"", 16)]
+    {
+        let pp: PostProcessConfig =
+            toml::from_str(&format!("max-bracket-depth = {depth}")).unwrap();
+        assert_eq!(pp.max_bracket_depth.as_u16(), expected, "{depth}");
+    }
+    assert!(minimal_pp.indent);
+    assert!(!minimal_pp.punct_continuation);
+    assert_eq!(minimal_pp.brackets, BracketSet::EMPTY);
+
+    // Rejections: symmetric/same-char brackets, closing brackets, duplicate
+    // entries, out-of-range max-bracket-depth (0 or > 65535), and unknown
+    // fields
+    for bad_pp in [
+        r#"brackets = ["|"]"#,
+        r#"brackets = ["‖"]"#,
+        r#"brackets = ["[["]"#,
+        r#"brackets = ["{{"]"#,
+        r#"brackets = ["<<"]"#,
+        r#"brackets = [")"]"#,
+        r#"brackets = ["|]"]"#,
+        r#"brackets = ["()"]"#,
+        r#"brackets = ["(", "parentheses"]"#,
+        r#"brackets = ["⟦", "brackets-bold"]"#,
+        r#"brackets = ["[|", "brackets-bar"]"#,
+        r#"brackets = ["\\angles"]"#,
+        r#"brackets = ["Brackets"]"#,
+        r#"brackets = ["langle"]"#,
+        r#"brackets = ["lceil"]"#,
+        r#"brackets = ["lBrack"]"#,
+        r#"max-bracket-depth = 0"#,
+        r#"max-bracket-depth = -1"#,
+        r#"max-bracket-depth = 65536"#,
+        r#"max-bracket-depth = "0bit""#,
+        r#"max-bracket-depth = "17bit""#,
+        r#"max-bracket-depth = "16 bit""#,
+        r#"unknown-option = true"#,
+        r#"punct_continuation = true"#,
+    ] {
+        assert!(
+            toml::from_str::<PostProcessConfig>(bad_pp).is_err(),
+            "expected PostProcessConfig TOML rejection for: {bad_pp}"
+        );
     }
 }

@@ -1,3 +1,4 @@
+mod plex;
 mod stream_limits;
 
 use core::num::NonZeroU32;
@@ -5,7 +6,7 @@ use core::num::NonZeroU32;
 use amplify::confined;
 use amplify::io::traits::{Read, Write};
 use amplify::io::{ErrorKind, IoError, IoResult, NullIo};
-use amplify::num::u4;
+use amplify::num::{u2, u4};
 use strict_encoding::{DecodeError, StrictEncode, StrictWriter, WriteRaw};
 
 use super::Decoder;
@@ -372,6 +373,7 @@ fn whitespace_tab_join_and_canonical_newline_modes() {
         // `NoNewlineConfigured`.
         let mut no_nl_cfg = build_parseltongue_config();
         no_nl_cfg.strings = StringRules::new();
+        no_nl_cfg.post_process.indent = false;
         no_nl_cfg.whitespace = WhitespaceConfig {
             cr: false,
             lf: false,
@@ -514,6 +516,18 @@ fn header_mismatches_invalid_ascii_names_unknown_tags_and_truncations_rejected()
             decoder.decode(&raw[..hdr_len + 4], &mut out[..], buf),
             Err(DecodeStreamError::Io(_))
         ));
+        // 6) Truncated `Punct` scalar (`0x20` with no UTF-8 byte or incomplete
+        //    multi-byte UTF-8)
+        raw[hdr_len] = 0x20;
+        assert!(matches!(
+            decoder.decode(&raw[..hdr_len + 1], &mut out[..], buf),
+            Err(DecodeStreamError::Decode(DecodeError::Io(_)))
+        ));
+        raw[hdr_len..hdr_len + 3].copy_from_slice(&[0x20, 0xE2, 0x9F]);
+        assert!(matches!(
+            decoder.decode(&raw[..hdr_len + 3], &mut out[..], buf),
+            Err(DecodeStreamError::Decode(DecodeError::Io(_)))
+        ));
     });
 }
 
@@ -537,15 +551,14 @@ fn rejects_all_consecutive_same_type_and_subtype_tokens() {
             (&[0x43, 1, 0x43, 1], 0x43),
             // Ident("a") + Ident("b")
             (&[0x10, 1, b'a', 0x10, 1, b'b'], 0x10),
-            // Punct("+") + Punct("=")
-            (&[0x20, 1, b'+', 0x20, 1, b'='], 0x20),
-            // Comment::SingleLine + Comment::SingleLine
+            // Comment::SingleLine(u2::ZERO) + Comment::SingleLine(u2::ZERO)
             (&[0x31, 1, 0, 0, b'a', 0x31, 1, 0, 0, b'b'], 0x31),
-            // Comment::MultiLine + Comment::MultiLine
+            // Comment::MultiLine(u2::ZERO) + Comment::MultiLine(u2::ZERO)
             (&[0x32, 1, 0, 0, b'a', 0x32, 1, 0, 0, b'b'], 0x32),
-            // Comment::DocSingleLine + Comment::DocSingleLine
+            // Comment::DocSingleLine(u2::ZERO) +
+            // Comment::DocSingleLine(u2::ZERO)
             (&[0x33, 1, 0, 0, b'a', 0x33, 1, 0, 0, b'b'], 0x33),
-            // Comment::DocMultiLine + Comment::DocMultiLine
+            // Comment::DocMultiLine(u2::ZERO) + Comment::DocMultiLine(u2::ZERO)
             (&[0x34, 1, 0, 0, b'a', 0x34, 1, 0, 0, b'b'], 0x34),
             // String { ty: 0 } + String { ty: 0 }
             (&[0x50, 1, b'a', 0x50, 1, b'b'], 0x50),
@@ -564,9 +577,12 @@ fn rejects_all_consecutive_same_type_and_subtype_tokens() {
             );
         }
 
-        // Distinct subtypes of the same outer variant remain valid
-        // (`'a'"b"`, `{-a-}{--b--}`, `\n  \t`).
+        // Distinct subtypes of the same outer variant and consecutive
+        // single-char `Punct` tokens remain valid (`+= 'a'"b"{-c-}{--d--}\n
+        // \t`).
         let valid_distinct: &[u8] = &[
+            0x20, b'+', // '+'
+            0x20, b'=', // '='
             0x50, 1, b'a', // 'a'
             0x51, 1, 0, b'b', // "b"
             0x32, 1, 0, 0, b'c', // {-c-}
@@ -579,7 +595,7 @@ fn rejects_all_consecutive_same_type_and_subtype_tokens() {
         let n = decoder
             .decode(&raw[..h + valid_distinct.len()], &mut out[..], buf)
             .unwrap() as usize;
-        assert_eq!(&out[..n], b"'a'\"b\"{-c-}{--d--}\n  \t");
+        assert_eq!(&out[..n], b"+='a'\"b\"{-c-}{--d--}\n  \t");
     });
 }
 
@@ -642,6 +658,7 @@ fn custom_numeric_limits_1mib_boundaries_and_ident_punct_bounds() {
             multiline: DelimPair::try_from_strs("/*", "*/").unwrap().into(),
             doc_multiline: Default::default(),
         },
+        post_process: Default::default(),
     };
     let decoder = Decoder::new(cfg.clone()).unwrap();
 
@@ -677,61 +694,29 @@ fn custom_numeric_limits_1mib_boundaries_and_ident_punct_bounds() {
             255
         );
 
-        // 2. Punct: 0 bytes fails TokenUndersize; 32 chars (including 32 * '🦀'
-        //    = 128B) succeeds; 33 '+' chars (33B) and 33 '🦀' chars (132B) fail
-        //    TokenOversize { len: 33, max: 32 }.
-        prefix[h..h + 2].copy_from_slice(&[0x20, 0]);
-        assert_eq!(
-            decoder.decode(&prefix[..h + 2], &mut out[..], buf),
-            Err(DecodeStreamError::TokenUndersize {
-                tag: 0x20,
-                len: 0,
-                min: 1,
-            })
-        );
-
-        let mut crabs_wire = [0u8; 16 + 2 + 33 * 4];
+        // 2. Punct: single-char `Token::Punct(char)` (`[0x20, utf8...]`)
+        //    supports 1..=4 byte scalars and arbitrary consecutive runs (e.g.,
+        //    33 * '🦀').
+        let mut crabs_wire = [0u8; 32 + 33 * 5];
         let hc = write_header(&cfg, &mut crabs_wire);
-        crabs_wire[hc] = 0x20;
-        crabs_wire[hc + 1] = 128;
         for i in 0..33 {
-            let off = hc + 2 + i * 4;
-            crabs_wire[off..off + 4].copy_from_slice("🦀".as_bytes());
+            let off = hc + i * 5;
+            crabs_wire[off] = 0x20;
+            crabs_wire[off + 1..off + 5].copy_from_slice("🦀".as_bytes());
         }
         assert_eq!(
             decoder
-                .decode(&crabs_wire[..hc + 2 + 128], &mut out[..], buf)
+                .decode(&crabs_wire[..hc + 33 * 5], &mut out[..], buf)
                 .unwrap(),
-            128
+            33 * 4
         );
-        crabs_wire[hc + 1] = 132;
-        assert_eq!(
-            decoder.decode(&crabs_wire[..hc + 2 + 132], &mut out[..], buf),
-            Err(DecodeStreamError::TokenOversize {
-                tag: 0x20,
-                len: 33,
-                max: 32,
-            })
-        );
-
-        prefix[h..h + 2].copy_from_slice(&[0x20, 33]);
-        assert_eq!(
-            decoder.decode(
-                SyntheticStream {
-                    prefix: &prefix[..h + 2],
-                    fill: b'+',
-                    repeat_rem: 33,
-                    suffix: &[],
-                },
-                &mut out[..],
-                buf,
-            ),
-            Err(DecodeStreamError::TokenOversize {
-                tag: 0x20,
-                len: 33,
-                max: 32,
-            })
-        );
+        // Single-char `#` comment sentinel smuggled as `Token::Punct('#')` is
+        // rejected.
+        prefix[h..h + 2].copy_from_slice(&[0x20, b'#']);
+        assert!(matches!(
+            decoder.decode(&prefix[..h + 2], &mut out[..], buf),
+            Err(DecodeStreamError::InvalidTokenPayload { tag: 0x20, .. })
+        ));
 
         // 3. String limit = 100 (u8 prefix): 100 succeeds, 101 fails
         //    TokenOversize.
@@ -924,10 +909,10 @@ fn rejects_unconfigured_subtypes_invalid_utf8_and_smuggled_delimiters() {
         // 1. Unconfigured comment subtypes
         let hs = write_header(&sparse_cfg, &mut raw);
         for (tag, kind) in [
-            (0x31u8, Comment::SingleLine),
-            (0x32, Comment::MultiLine),
-            (0x33, Comment::DocSingleLine),
-            (0x34, Comment::DocMultiLine),
+            (0x31u8, Comment::SingleLine(u2::ZERO)),
+            (0x32, Comment::MultiLine(u2::ZERO)),
+            (0x33, Comment::DocSingleLine(u2::ZERO)),
+            (0x34, Comment::DocMultiLine(u2::ZERO)),
         ] {
             raw[hs..hs + 4].copy_from_slice(&[tag, 0, 0, 0]);
             assert_eq!(
@@ -947,7 +932,9 @@ fn rejects_unconfigured_subtypes_invalid_utf8_and_smuggled_delimiters() {
         // 3. Invalid UTF-8 across Ident, Punct, Comment, and String
         for bad_utf8_tok in [
             &[0x10u8, 1, 0xFF][..],
-            &[0x20, 1, 0xFF][..],
+            &[0x20, 0xFF][..],
+            &[0x20, 0xC0, 0xAF][..],
+            &[0x20, 0xED, 0xA0, 0x80][..],
             &[0x31, 1, 0, 0, 0xFF][..],
             &[0x50, 1, 0xFF][..],
         ] {
@@ -960,22 +947,24 @@ fn rejects_unconfigured_subtypes_invalid_utf8_and_smuggled_delimiters() {
 
         // 4. Token-smuggling / breakout payloads -> InvalidTokenPayload
         let invalid_payloads: &[&[u8]] = &[
-            &[0x10, 3, b'a', b'+', b'b'],  // Ident with Punct '+'
-            &[0x10, 3, b'a', b' ', b'b'],  // Ident with space
-            &[0x10, 3, b'a', b'\n', b'b'], // Ident with enabled newline
-            &[0x20, 2, b'+', b'a'],        // Punct with Ident 'a'
-            &[0x20, 1, b'_'],              /* Punct with '_' (classified as
-                                            * Ident) */
-            &[0x20, 2, b'-', b'-'], // Punct smuggling `--` comment sentinel
-            &[0x20, 2, b'{', b'-'], // Punct smuggling `{-` comment sentinel
-            &[0x20, 1, b'\''],      // Punct smuggling `'` string delimiter
-            &[0x31, 3, 0, 0, b'a', b'\n', b'b'], // SingleLine comment containing '\n'
-            &[0x33, 4, 0, 0, b'a', b'\n', b'\r', b'b'], // DocSingleLine containing '\n\r'
-            &[0x32, 4, 0, 0, b'x', b'-', b'}', b'y'], // MultiLine comment containing `-}`
+            &[0x10, 3, b'a', b'+', b'b'],                   // Ident with Punct '+'
+            &[0x10, 3, b'a', b' ', b'b'],                   // Ident with space
+            &[0x10, 3, b'a', b'\n', b'b'],                  // Ident with enabled newline
+            &[0x20, b'a'],                                  // Punct with Ident 'a'
+            &[0x20, b'_'],                                  // Punct with '_' (classified as Ident)
+            &[0x20, b' '],                                  // Punct with space
+            &[0x20, b'\n'],                                 // Punct with newline
+            &[0x20, b'\''],                                 // Punct smuggling `'` string delimiter
+            &[0x20, b'"'],                                  // Punct smuggling `"` string delimiter
+            &[0x20, b'`'],                                  // Backtick delimiter
+            &[0x31, 3, 0, 0, b'a', b'\n', b'b'],            // SingleLine comment containing '\n'
+            &[0x33, 4, 0, 0, b'a', b'\n', b'\r', b'b'],     // DocSingleLine containing '\n\r'
+            &[0x32, 4, 0, 0, b'x', b'-', b'}', b'y'],       // MultiLine comment containing `-}`
             &[0x34, 5, 0, 0, b'x', b'-', b'-', b'}', b'y'], // DocMultiLine containing `--}`
-            &[0x50, 3, b'a', b'\n', b'b'], // Single-line string containing '\n'
-            &[0x50, 3, b'a', b'\'', b'b'], // Unescaped `'` inside single string
-            &[0x50, 2, b'a', b'\\'], // Dangling trailing `\` in single string
+            &[0x50, 3, b'a', b'\n', b'b'],                  // Single-line string containing '\n'
+            &[0x50, 3, b'a', b'\'', b'b'],                  // Unescaped `'` inside single string
+            &[0x50, 2, b'a', b'\\'],                        /* Dangling trailing `\` in single
+                                                             * string */
             &[0x52, 5, 0, 0, b'a', b'"', b'"', b'"', b'b'], // Unescaped `"""` in triple string
         ];
 
@@ -1043,6 +1032,7 @@ fn rejects_unconfigured_subtypes_invalid_utf8_and_smuggled_delimiters() {
             whitespace: WhitespaceConfig::default(),
             strings: uni_strings,
             comments: CommentsConfig::default(),
+            post_process: Default::default(),
         };
         let uni_lex = Lexer::new(uni_cfg.clone()).unwrap();
         let uni_dec = Decoder::new(uni_cfg).unwrap();

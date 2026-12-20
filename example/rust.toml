@@ -18,3 +18,7 @@ singleline = "//"
 multiline = { start = "/*", end = "*/" }
 doc-singleline = ["///", "//!"]
 doc-multiline = [{ start = "/**", end = "*/" }, { start = "/*!", end = "*/" }]
+
+[post-process]
+# Angle brackets can also be comparison operators.
+brackets = ["(", "[", "{"]

@@ -3,8 +3,8 @@
 use amplify::num::u4;
 
 use crate::config::{
-    CommentsConfig, Config, DelimPair, Limit, StringConfig, StringRules, TabConfig,
-    WhitespaceConfig, delim_from_str,
+    BracketKind, BracketSet, CommentsConfig, Config, DelimPair, Limit, PostProcessConfig,
+    StringConfig, StringRules, TabConfig, WhitespaceConfig, delim_from_str,
 };
 use crate::header::{AsciiName, LangName, Version};
 use crate::{MAX_TOKEN_LEN, TokenBuf};
@@ -77,6 +77,18 @@ pub(crate) fn build_parseltongue_config() -> Config {
             doc_singleline: delim_from_str("---").unwrap().into(),
             multiline: DelimPair::try_from_strs("{-", "-}").unwrap().into(),
             doc_multiline: DelimPair::try_from_strs("{--", "--}").unwrap().into(),
+        },
+        post_process: PostProcessConfig {
+            brackets: BracketSet::STANDARD
+                .with(BracketKind::BracketBar)
+                .with(BracketKind::AngleBar)
+                .with(BracketKind::WhiteBracket)
+                .with(BracketKind::MathAngle)
+                .with(BracketKind::Ceil)
+                .with(BracketKind::Floor),
+            indent: true,
+            punct_continuation: true,
+            ..PostProcessConfig::default()
         },
     }
 }

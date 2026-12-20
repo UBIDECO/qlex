@@ -115,9 +115,9 @@ impl Read for ExactOutputStream<'_> {
     }
 }
 
-/// Streams a valid `.qlex` file whose total `.qlex` length is exact
-/// `U32MAX` bytes (plus `trailing` bytes), using 1 MiB `#` single-line
-/// comments so output stays strictly below `U32MAX`.
+/// Generates a lexical stream of exactly `U32MAX` bytes (plus `trailing`
+/// bytes), using 1 MiB `#` single-line comments so output stays strictly below
+/// `U32MAX`.
 struct ExactInputStream<'a> {
     header: [u8; 8],
     pos: u64,
@@ -239,6 +239,7 @@ fn u32max_test_config() -> Config {
             multiline: Default::default(),
             doc_multiline: Default::default(),
         },
+        post_process: Default::default(),
     }
 }
 

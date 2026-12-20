@@ -1,4 +1,4 @@
-//! File-backed source excerpts for the CLI. The lexer only supplies spans.
+//! File-backed excerpts for lexical and post-processing diagnostics.
 
 use std::fmt::Display;
 use std::fs::File;
@@ -7,7 +7,7 @@ use std::path::Path;
 
 use anstream::eprintln;
 use clap::builder::styling::{AnsiColor, Style};
-use qlex::{Config, LexDiagnostic, SourceSpan};
+use qlex::{Config, LexDiagnostic, PostDiagnostic, SourceSpan};
 use unicode_width::UnicodeWidthStr;
 
 const ERROR: Style = AnsiColor::BrightRed.on_default().bold();
@@ -24,23 +24,49 @@ pub(super) fn reporter<'a>(path: &'a Path, config: &'a Config) -> impl FnMut(Lex
     let mut source = None;
     let tab_width = config.whitespace.tab.spaces;
     move |diagnostic| {
-        let start = diagnostic.span.start;
         message("error", diagnostic.error.display_with(config));
-        eprintln!(" {LOCATION}--> {LOCATION:#}{}:{}:{}", path.display(), start.line, start.column);
-        let file = source.get_or_insert_with(|| {
-            if path.is_file() {
-                File::open(path).ok()
-            } else {
-                None
-            }
-        });
-        if let Some(file) = file &&
-            let Ok(excerpt) = excerpt(file, diagnostic.span, tab_width)
-        {
-            eprintln!("{excerpt}");
-        }
-        eprintln!();
+        let file = source.get_or_insert_with(|| open_source(path));
+        location(path, diagnostic.span, file.as_mut(), tab_width);
     }
+}
+
+pub(super) fn post(path: &Path, config: &Config, diagnostic: PostDiagnostic) {
+    // The post-processor reports normalized byte offsets. Only seek the raw
+    // file when lexical transformations cannot have changed those offsets.
+    let ws = config.whitespace;
+    let changed_width = (ws.tab.join && ws.tab.spaces != 1) ||
+        ((ws.lf || ws.cr) && (ws.crlf || ws.lfcr)) ||
+        config.strings.iter().any(|(_, rule)| rule.newline_unindent);
+    let mut file = if changed_width {
+        None
+    } else {
+        open_source(path)
+    };
+    message("error", diagnostic.error);
+    location(path, diagnostic.span, file.as_mut(), ws.tab.spaces);
+    if let Some(opener) = diagnostic.opener {
+        eprintln!("{LOCATION}note{LOCATION:#}: opening bracket here");
+        location(path, opener, file.as_mut(), ws.tab.spaces);
+    }
+}
+
+fn open_source(path: &Path) -> Option<File> {
+    if path.is_file() {
+        File::open(path).ok()
+    } else {
+        None
+    }
+}
+
+fn location(path: &Path, span: SourceSpan, file: Option<&mut File>, tab_width: u8) {
+    let start = span.start;
+    eprintln!(" {LOCATION}--> {LOCATION:#}{}:{}:{}", path.display(), start.line, start.column);
+    if let Some(file) = file &&
+        let Ok(excerpt) = excerpt(file, span, tab_width)
+    {
+        eprintln!("{excerpt}");
+    }
+    eprintln!();
 }
 
 // Bound both I/O and rendering even for a multi-gigabyte source line.
@@ -99,8 +125,8 @@ fn excerpt(file: &mut File, span: SourceSpan, tab_width: u8) -> io::Result<Strin
     // Insert styles only after measuring the source text in display columns.
     let bar = format!("{LOCATION}|{LOCATION:#}");
     Ok(format!(
-        "{gutter} {bar}\n{LOCATION}{line}{LOCATION:#} {bar} {text}\n\
-         {gutter} {bar} {spaces}{ERROR}{underline}{ERROR:#}"
+        "{gutter} {bar}\n{LOCATION}{line}{LOCATION:#} {bar} {text}\n{gutter} {bar} \
+         {spaces}{ERROR}{underline}{ERROR:#}"
     ))
 }
 

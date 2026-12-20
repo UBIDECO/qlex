@@ -1,14 +1,12 @@
-use core::num::{NonZeroU8, NonZeroU16};
-
 use amplify::confined;
 use amplify::num::{u4, u24};
 
 use super::{
-    DelimPair, Limit, MAX_SENTINEL_BYTES, MAX_STRING_RULES, StringConfig, StringRules,
-    delim_from_str,
+    BracketKind, BracketSet, DelimPair, DepthLimit, Limit, MAX_SENTINEL_BYTES, MAX_STRING_RULES,
+    PostProcessConfig, StringConfig, StringRules, TabConfig, WhitespaceConfig, delim_from_str,
 };
 use crate::MAX_TOKEN_LEN;
-use crate::error::{ConfigError, LimitError};
+use crate::error::{ConfigError, LimitError, UnknownBracket};
 use crate::header::{AsciiName, Version};
 use crate::test_support::build_parseltongue_config;
 
@@ -29,23 +27,10 @@ fn limit_integers_bit_shortcuts_prefix_widths_and_rejections() {
         let lim = Limit::try_from_u32(raw).unwrap();
         assert_eq!(lim.as_u32(), raw);
         assert_eq!(lim.as_usize(), raw as usize);
-        assert_eq!(lim.as_u24(), u24::with(raw));
         assert_eq!(lim.len_prefix_bytes(), expected_prefix_bytes);
         assert_eq!(Limit::try_from(raw as u64).unwrap(), lim);
         assert_eq!(Limit::try_from(raw as usize).unwrap(), lim);
     }
-
-    // Const-context Limit::parse_str evaluation
-    const CONST_12BIT: Limit = match Limit::parse_str("12bit") {
-        Ok(v) => v,
-        Err(_) => panic!("const 12bit failed"),
-    };
-    const CONST_4096: Limit = match Limit::parse_str("4096") {
-        Ok(v) => v,
-        Err(_) => panic!("const 4096 failed"),
-    };
-    assert_eq!(CONST_12BIT.as_u32(), 4095);
-    assert_eq!(CONST_4096.as_u32(), 4096);
 
     // String integers via FromStr
     assert_eq!("1".parse::<Limit>().unwrap().as_u32(), 1);
@@ -55,7 +40,7 @@ fn limit_integers_bit_shortcuts_prefix_widths_and_rejections() {
 
     // All 1..=20 "<N>bit" shortcuts
     let shortcuts = [
-        ("1bit", 1u8, 1u32, 1usize),
+        ("1bit", 1u32, 1u32, 1usize),
         ("2bit", 2, 3, 1),
         ("8bit", 8, 255, 1),
         ("9bit", 9, 511, 2),
@@ -70,15 +55,16 @@ fn limit_integers_bit_shortcuts_prefix_widths_and_rejections() {
         assert_eq!(parsed.as_u32(), val);
         assert_eq!(parsed.len_prefix_bytes(), prefix_w);
     }
-    for b in 1u8..=20 {
+    for b in 1u32..=20 {
         assert_eq!(Limit::from_bits(b).unwrap().as_u32(), (1u32 << b) - 1);
     }
     assert_eq!(Limit::BITS_8.as_u32(), 255);
     assert_eq!(Limit::BITS_16.as_u32(), 65_535);
     assert_eq!(Limit::BITS_20.as_u32(), 1_048_575);
     assert_eq!(Limit::MAX.as_u32(), 1_048_576);
-    assert_eq!(Limit::from(NonZeroU8::new(42).unwrap()).as_u32(), 42);
-    assert_eq!(Limit::from(NonZeroU16::new(9000).unwrap()).as_u32(), 9000);
+    assert_eq!(Limit::try_from(42u8).unwrap().as_u32(), 42);
+    assert_eq!(Limit::try_from(9000u16).unwrap().as_u32(), 9000);
+    assert_eq!(Limit::MAX_BITS, 20);
     assert_eq!(Limit::try_from("20bit").unwrap(), Limit::BITS_20);
     assert_eq!(Limit::try_from("4096").unwrap().as_u32(), 4096);
 
@@ -143,15 +129,13 @@ fn limit_integers_bit_shortcuts_prefix_widths_and_rejections() {
     );
 
     // Rejections: invalid bit widths ("0bit", "21bit", "24bit")
-    assert_eq!(Limit::from_bits(0), Err(LimitError::InvalidBitWidth { bits: 0 }));
-    assert_eq!(Limit::from_bits(21), Err(LimitError::InvalidBitWidth { bits: 21 }));
-    assert_eq!("0bit".parse::<Limit>(), Err(LimitError::InvalidBitWidth { bits: 0 }));
-    assert_eq!("21bit".parse::<Limit>(), Err(LimitError::InvalidBitWidth { bits: 21 }));
-    assert_eq!("24bit".parse::<Limit>(), Err(LimitError::InvalidBitWidth { bits: 24 }));
-    assert_eq!(
-        "99999999999999999999999999999bit".parse::<Limit>(),
-        Err(LimitError::InvalidBitWidth { bits: u32::MAX })
-    );
+    let width = |bits| Err(LimitError::InvalidBitWidth { bits, max: 20 });
+    assert_eq!(Limit::from_bits(0), width(0));
+    assert_eq!(Limit::from_bits(21), width(21));
+    assert_eq!("0bit".parse::<Limit>(), width(0));
+    assert_eq!("21bit".parse::<Limit>(), width(21));
+    assert_eq!("24bit".parse::<Limit>(), width(24));
+    assert_eq!("99999999999999999999999999999bit".parse::<Limit>(), width(u32::MAX));
 
     // Rejections: invalid syntax
     for bad in [
@@ -178,18 +162,26 @@ fn limit_integers_bit_shortcuts_prefix_widths_and_rejections() {
 }
 
 #[test]
-fn programmatic_limits_must_fit_the_token_buffer() {
-    let mut cfg = build_parseltongue_config();
-    let (name, mut rule) = cfg.strings.get_index(0).unwrap().clone();
-    rule.limit = Limit::BITS_24;
-    cfg.strings.insert(name, rule).unwrap();
-    let error = ConfigError::InvalidLimit(LimitError::Oversize {
-        value: u64::from(u24::MAX.to_u32()),
-        max: MAX_TOKEN_LEN as u32,
-    });
-    assert_eq!(cfg.validate(), Err(error.clone()));
-    assert_eq!(crate::Lexer::new(cfg.clone()), Err(error.clone()));
-    assert_eq!(crate::Decoder::new(cfg), Err(error));
+fn bracket_depth_uses_the_same_notation_with_a_sixteen_bit_bound() {
+    assert_eq!(DepthLimit::MAX.as_u16(), u16::MAX);
+    assert_eq!(DepthLimit::MAX_BITS, 16);
+    assert_eq!("16bit".parse(), Ok(DepthLimit::MAX));
+    assert_eq!("65535".parse(), Ok(DepthLimit::MAX));
+    assert_eq!("8bit".parse::<DepthLimit>().unwrap().as_u16(), 255);
+    assert_eq!("256".parse::<DepthLimit>().unwrap().as_u16(), 256);
+    assert_eq!("0".parse::<DepthLimit>(), Err(LimitError::Zero));
+    assert_eq!(
+        "65536".parse::<DepthLimit>(),
+        Err(LimitError::Oversize {
+            value: 65_536,
+            max: 65_535,
+        })
+    );
+    assert_eq!(
+        "17bit".parse::<DepthLimit>(),
+        Err(LimitError::InvalidBitWidth { bits: 17, max: 16 })
+    );
+    assert_eq!("16 bit".parse::<DepthLimit>(), Err(LimitError::InvalidSyntax));
 }
 
 #[test]
@@ -287,4 +279,166 @@ fn programmatic_no_alloc_config_and_string_rules_invariants() {
     let dup_iter =
         [cfg.strings.get_index(0).unwrap().clone(), cfg.strings.get_index(0).unwrap().clone()];
     assert_eq!(StringRules::try_from_entries(dup_iter), Err(ConfigError::DuplicateRuleName));
+}
+
+#[test]
+fn bracket_presets_lookup_matching_and_post_process_validation() {
+    use core::fmt::{self, Write};
+
+    struct Buf([u8; 32], usize);
+    impl Write for Buf {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            self.0[self.1..self.1 + s.len()].copy_from_slice(s.as_bytes());
+            self.1 += s.len();
+            Ok(())
+        }
+    }
+
+    assert_eq!(BracketKind::COUNT, 28);
+    assert_eq!(BracketKind::from_u8(28), None);
+    assert_eq!(BracketKind::from_u8(255), None);
+
+    let mut set = BracketSet::new();
+    assert!(set.is_empty());
+    assert_eq!(set.len(), 0);
+    assert_eq!(BracketSet::STANDARD.len(), 3);
+    assert!(BracketSet::STANDARD.contains(BracketKind::Paren));
+    assert!(BracketSet::STANDARD.contains(BracketKind::Bracket));
+    assert!(BracketSet::STANDARD.contains(BracketKind::Brace));
+    assert!(!BracketSet::STANDARD.contains(BracketKind::Angle));
+
+    for (idx, kind) in BracketKind::ALL.into_iter().enumerate() {
+        assert_eq!(kind.as_u8() as usize, idx);
+        assert_eq!(BracketKind::from_u8(idx as u8), Some(kind));
+        assert_eq!(kind.open_str().parse(), Ok(kind));
+        assert_eq!(kind.name().parse(), Ok(kind));
+        assert!(
+            kind.name()
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'-')
+        );
+        // A name stands for the pair. It has neither a backslash nor a side.
+        for prefix in ["\\", "l", "L", "r"] {
+            let mut prefixed = Buf([0u8; 32], 0);
+            write!(prefixed, "{prefix}{}", kind.name()).unwrap();
+            let prefixed = core::str::from_utf8(&prefixed.0[..prefixed.1]).unwrap();
+            assert_eq!(prefixed.parse::<BracketKind>(), Err(UnknownBracket), "{prefixed}");
+        }
+
+        let mut disp = Buf([0u8; 32], 0);
+        write!(disp, "{kind} {kind:#}").unwrap();
+        let (open, close) = core::str::from_utf8(&disp.0[..disp.1])
+            .unwrap()
+            .split_once(' ')
+            .unwrap();
+        assert_eq!((open, close), (kind.open_str(), kind.close_str()));
+
+        assert!(set.insert(kind));
+        assert!(!set.insert(kind));
+        assert!(set.contains(kind));
+    }
+    assert_eq!(set, BracketSet::ALL);
+    assert_eq!(set.len(), 28);
+    assert_eq!(BracketSet::from_bits(BracketSet::ALL.bits()), Some(BracketSet::ALL));
+    assert_eq!(BracketSet::from_bits(1u32 << 28), None);
+    assert_eq!(BracketSet::from_bits(u32::MAX), None);
+
+    let collected: BracketSet = set.iter().collect();
+    assert_eq!(collected, BracketSet::ALL);
+    assert_eq!(set.iter().len(), 28);
+    assert!(set.remove(BracketKind::Angle));
+    assert!(!set.remove(BracketKind::Angle));
+    assert_eq!(set.with(BracketKind::Angle), BracketSet::ALL);
+    assert_eq!(BracketSet::ALL.without(BracketKind::Angle), set);
+
+    // A name is a plural noun, and `bold` selects the white or doubled
+    // variant
+    for (name, expected) in [
+        ("parentheses", BracketKind::Paren),
+        ("parentheses-bold", BracketKind::WhiteParen),
+        ("brackets", BracketKind::Bracket),
+        ("brackets-bar", BracketKind::BracketBar),
+        ("brackets-bold", BracketKind::WhiteBracket),
+        ("braces", BracketKind::Brace),
+        ("braces-bold", BracketKind::WhiteBrace),
+        ("angular", BracketKind::Angle),
+        ("angular-bar", BracketKind::AngleBar),
+        ("angles", BracketKind::MathAngle),
+        ("angles-bold", BracketKind::DoubleAngle),
+        ("tortoise", BracketKind::LightTortoise),
+        ("tortoise-bold", BracketKind::WhiteTortoise),
+        ("corners-upper", BracketKind::UpperCorner),
+        ("corners-lower", BracketKind::LowerCorner),
+        ("guillemets", BracketKind::Guillemet),
+    ] {
+        assert_eq!(name.parse(), Ok(expected));
+        assert_eq!(expected.name(), name);
+    }
+
+    // Disallowed symmetric, repeated same-char, closing, paired, and unknown
+    // strings
+    for disallowed in [
+        "", "|", "‖", "||", "[[", "]]", "{{", "}}", "<<", ">>", "((", "))", ")", "]", "}", ">",
+        "|)", "|]", "|}", "|>", "()", "[]", "{}", "[||]", "\\(", "\\[", "paren", "brack", "lt",
+        "angle", "Brack", "unknown",
+    ] {
+        assert_eq!(
+            disallowed.parse::<BracketKind>(),
+            Err(UnknownBracket),
+            "expected preset rejection for {disallowed:?}"
+        );
+    }
+
+    // 1-char and 2-char lookup helpers on BracketSet
+    let active = BracketSet::EMPTY
+        .with(BracketKind::Bracket)
+        .with(BracketKind::BracketBar)
+        .with(BracketKind::WhiteBracket);
+    assert!(active.can_start_two_char('['));
+    assert!(active.can_start_two_char('|'));
+    assert!(!active.can_start_two_char('('));
+    assert_eq!(active.match_open_2('[', '|'), Some(BracketKind::BracketBar));
+    assert_eq!(active.match_close_2('|', ']'), Some(BracketKind::BracketBar));
+    assert_eq!(active.match_open_2('(', '|'), None);
+    assert_eq!(active.match_open_1('['), Some(BracketKind::Bracket));
+    assert_eq!(active.match_close_1(']'), Some(BracketKind::Bracket));
+    assert_eq!(active.match_open_1('⟦'), Some(BracketKind::WhiteBracket));
+    assert_eq!(active.match_close_1('⟧'), Some(BracketKind::WhiteBracket));
+    assert_eq!(active.match_open_1('('), None);
+
+    // PostProcessConfig defaults and SentinelTable validation for
+    // `post_process.indent`
+    let pp_default = PostProcessConfig::default();
+    assert_eq!(pp_default.brackets, BracketSet::EMPTY);
+    assert_eq!(pp_default.max_bracket_depth, DepthLimit::MAX);
+    assert!(!pp_default.indent);
+    assert!(!pp_default.punct_continuation);
+
+    let mut bad_no_nl = build_parseltongue_config();
+    bad_no_nl.post_process.indent = false;
+    bad_no_nl.strings = StringRules::new();
+    bad_no_nl.whitespace = WhitespaceConfig {
+        cr: false,
+        lf: false,
+        lfcr: false,
+        crlf: false,
+        tab: TabConfig::new(4, false),
+    };
+    assert!(bad_no_nl.validate().is_ok());
+    bad_no_nl.post_process.indent = true;
+    assert_eq!(bad_no_nl.validate(), Err(ConfigError::NoNewlineEnabled));
+
+    let mut bad_zero_tab = build_parseltongue_config();
+    bad_zero_tab.post_process.indent = false;
+    bad_zero_tab.strings = StringRules::new();
+    bad_zero_tab.whitespace = WhitespaceConfig {
+        cr: false,
+        lf: true,
+        lfcr: false,
+        crlf: false,
+        tab: TabConfig::new(0, false),
+    };
+    assert!(bad_zero_tab.validate().is_ok());
+    bad_zero_tab.post_process.indent = true;
+    assert_eq!(bad_zero_tab.validate(), Err(ConfigError::ZeroTabSpaces));
 }

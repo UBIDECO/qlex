@@ -2,7 +2,7 @@ use core::num::NonZeroU32;
 
 use amplify::io::traits::Read;
 use amplify::io::{ErrorKind, IoError, IoResult, NullIo};
-use amplify::num::u4;
+use amplify::num::{u2, u4};
 
 use super::{RepeatBytes, StepReader};
 use crate::test_support::{build_parseltongue_config, with_token_buf};
@@ -60,7 +60,7 @@ fn locations_follow_source_across_tokens_and_split_line_endings() {
             at(LexError::NewlineInSingleLineString { ty: u4::with(0) }, (4, 1, 5), (5, 2, 1)),
             at(
                 LexError::UnterminatedComment {
-                    kind: Comment::DocMultiLine,
+                    kind: Comment::DocMultiLine(u2::ZERO),
                 },
                 (5, 2, 1),
                 (8, 2, 4),
@@ -135,7 +135,6 @@ fn oversized_tokens_report_once_and_resume_at_the_real_boundary() {
         // string the escaped quote and comment opener are still payload.
         for (prefix, byte, len, suffix, tag, max) in [
             (&b""[..], b'a', 900, &b" 'x''y'"[..], 0x10, 255),
-            (b"", b'+', 100, b" 'x''y'", 0x20, 32),
             (b"", b' ', 800, b"'x''y'", 0x42, 255),
             (b"'", b'x', 300, b"\\'and{-more' 'x''y'", 0x50, 255),
             (b"{-", b'x', MAX_TOKEN_LEN + 16, b"-} 'x''y'", 0x32, MAX_TOKEN_LEN),
@@ -224,7 +223,7 @@ fn limits_stop_immediately_and_errors_suppress_further_output() {
                 })
             );
         }
-        let mut long = RepeatBytes::new(b"", b'+', 1_000_000, b"");
+        let mut long = RepeatBytes::new(b"", b'a', 1_000_000, b"");
         assert!(matches!(
             lexer.lex(&mut long, NullIo, buf, NonZeroU32::MIN, |_| {}),
             Err(LexFailure::Reported {
@@ -286,7 +285,10 @@ fn interrupted_reads_retry_and_fatal_errors_stop_after_prior_diagnostics() {
 #[test]
 fn strict_character_errors_point_to_the_first_excess_scalar_and_recover() {
     let lexer = Lexer::new(super::limits::limited(1, true)).unwrap();
-    let err = LexError::StringTooLong { ty: u4::with(0), max: 1 };
+    let err = LexError::StringTooLong {
+        ty: u4::with(0),
+        max: 1,
+    };
     with_token_buf(|buf| {
         check(&lexer, "'λabc' '\\nx'".as_bytes(), buf, &[
             at(err.clone(), (3, 1, 3), (4, 1, 4)),

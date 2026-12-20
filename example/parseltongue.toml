@@ -18,3 +18,9 @@ singleline = "--"
 multiline = { start = "{-", end = "-}" }
 doc-singleline = "---"
 doc-multiline = { start = "{--", end = "--}" }
+
+[post-process]
+brackets = ["(", "[", "{", "[|", "<|", "⟦", "angles", "ceil", "floor"]
+max-bracket-depth = "16bit"
+indent = true
+punct-continuation = true

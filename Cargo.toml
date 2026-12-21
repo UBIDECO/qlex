@@ -1,7 +1,17 @@
 [package]
 name = "qlex"
 version = "0.1.0"
+description = "No-std no-alloc lexer operating on streams, made with embedded in mind"
+authors = ["Dr Maxim Orlovsky <orlovsky@ubideco.org>"]
+repository = "https://github.com/UBIDECO/qlex"
+homepage = "https://ubideco.org"
+keywords = ["lexer", "tokenizer", "parser", "strict-types", "no-std"]
+categories = ["parser-implementations", "parsing", "command-line-utilities", "no-std", "no-std::no-alloc"]
+readme = "README.md"
+license = "Apache-2.0"
 edition = "2024"
+rust-version = "1.100.0"
+exclude = [".github"]
 
 [[bin]]
 name = "qlex"
@@ -24,3 +34,6 @@ toml = { version = "1.0", optional = true }
 clap = { version = "4", features = ["derive"], optional = true }
 anstream = { version = "1", optional = true }
 unicode-width = { version = "0.2", optional = true }
+
+[package.metadata.docs.rs]
+all-features = true
